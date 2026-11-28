@@ -675,13 +675,6 @@
           </div>
           <div class="ml-block">
             <div class="ml-block-head">
-              <h4>Match page URLs</h4>
-            </div>
-            <p class="muted" style="margin:0">Each page URL must be unique across MainLive. <code>matchurl1</code> is the URL used to retrieve the stream. If that attempt errors, enter a different unique URL and save it as <code>matchurl1</code>.</p>
-            <div id="mainlive-match-urls"></div>
-          </div>
-          <div class="ml-block">
-            <div class="ml-block-head">
               <h4>Streams</h4>
               <button type="button" class="secondary" id="mainlive-add-stream">+ Add stream</button>
             </div>
@@ -714,23 +707,13 @@
               <span>${esc(m.date || '')} ${esc(formatClock12(m.time || m.kickoff))} <span class="muted">Yangon</span></span>
               ${m.pinned ? '<span class="badge">PIN</span>' : ''}
               ${m.featured ? '<span class="badge">FEAT</span>' : ''}
-              ${m.search ? '<span class="badge">SEARCH</span>' : ''}
-              ${m.matchUrlStatus ? `<span class="badge">${esc(m.matchUrlStatus)}</span>` : ''}
-            </div>
-            <div class="ml-block">
-              <div class="ml-block-head">
-                <h4>Match page URLs</h4>
-                <span class="muted">${mainLivePageUrls(m).length} saved</span>
-              </div>
-              <div class="ml-url-box"></div>
-              <div><button type="button" class="secondary" data-act="save-match-url" title="Save page URLs. m3u8 search runs from 30 minutes before kickoff until 30 minutes after">Save URLs</button></div>
             </div>
             <div class="ml-block">
               <div class="ml-block-head">
                 <h4>m3u8, headers</h4>
                 <button type="button" class="secondary" data-act="streams">Edit streams</button>
               </div>
-              ${streamViews(m) || '<p class="muted" style="margin:0">No m3u8 yet. Save a match page URL, or add a stream by hand.</p>'}
+              ${streamViews(m) || '<p class="muted" style="margin:0">No m3u8 yet. Add a stream by hand.</p>'}
               ${m.streamUrl || (m.streams || []).length
                 ? '<div><button type="button" class="danger" data-act="clear-stream-url">Delete stream URL</button></div>'
                 : ''}
@@ -748,11 +731,6 @@
               <div class="ml-action-group">
                 <button class="secondary" data-act="toggle" data-field="pinned">${m.pinned ? 'Unpin' : 'Pin'}</button>
                 <button class="secondary" data-act="toggle" data-field="featured">${m.featured ? 'Unfeature' : 'Feature'}</button>
-                <span class="ml-bool" title="Writes search true or false on this match in mainlive.json">
-                  <span>search</span>
-                  <button type="button" class="${m.search ? 'is-on' : ''}" data-act="set-search" data-value="true">true</button>
-                  <button type="button" class="${m.search ? '' : 'is-on'}" data-act="set-search" data-value="false">false</button>
-                </span>
                 <label class="ml-switch" title="Auto: Live at 5 minutes before kickoff only when a stream URL is saved. No stream stays Preparing, then End 30 minutes after kickoff. Manual: the status you pick stays locked.">
                   <span class="badge">${m.statusLocked ? 'MANUAL' : 'AUTO'}</span>
                   <span>Manual</span>
@@ -838,12 +816,6 @@
     }
     addStreamRow('HD');
     $('#mainlive-add-stream').addEventListener('click', () => addStreamRow('SD'));
-    mountMatchUrlEditor($('#mainlive-match-urls'), []);
-    pageEl.querySelectorAll('.ml-card .ml-url-box').forEach((box) => {
-      const id = box.closest('.ml-card')?.dataset.id;
-      const match = state.mainlive.find((item) => item.matchId === id);
-      mountMatchUrlEditor(box, mainLivePageUrls(match));
-    });
 
     const fillLeagueIcon = () => {
       const name = String(form.league.value || '').trim().toLowerCase();
@@ -892,7 +864,6 @@
             date: fd.get('date'),
             time: time12FromFields(fd.get('timeHour'), fd.get('timeMinute'), fd.get('timePeriod')),
             status: fd.get('status'),
-            matchUrls: readMatchUrls($('#mainlive-match-urls')),
             embed: fd.get('embed'),
             streams,
           }),
@@ -901,10 +872,7 @@
           created?.match?.time ||
             time12FromFields(fd.get('timeHour'), fd.get('timeMinute'), fd.get('timePeriod'))
         );
-        const extractNote = (created?.match?.matchUrls || []).length || created?.match?.matchUrl
-          ? ` · ${mainLiveExtractToast(created, { saved: false })}`
-          : '';
-        toast(`MainLive created · kickoff ${t} Asia/Yangon · ${streams.length} stream(s)${extractNote}`);
+        toast(`MainLive created · kickoff ${t} Asia/Yangon · ${streams.length} stream(s)`);
         renderMainLive();
       } catch (err) {
         toast(err.message, 'error');
@@ -913,23 +881,6 @@
 
     pageEl.querySelectorAll('.ml-card').forEach((tr) => {
       const id = tr.dataset.id;
-      tr.querySelectorAll('[data-act="set-search"]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const search = btn.dataset.value === 'true';
-          const m = state.mainlive.find((x) => x.matchId === id);
-          if (Boolean(m?.search) === search) return;
-          try {
-            await api(`/mainlive/${encodeURIComponent(id)}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ search }),
-            });
-            toast(`search: ${search}`);
-            renderMainLive();
-          } catch (err) {
-            toast(err.message, 'error');
-          }
-        });
-      });
       tr.querySelectorAll('[data-act="toggle"]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const field = btn.dataset.field;
@@ -967,21 +918,6 @@
             body: JSON.stringify({ embed }),
           });
           toast('Embed saved · mainlive.json published');
-          renderMainLive();
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      });
-      tr.querySelector('[data-act="save-match-url"]')?.addEventListener('click', async () => {
-        const matchUrls = readMatchUrls(tr.querySelector('.ml-url-box'));
-        if (!matchUrls.length) return toast('Enter a match page URL', 'error');
-        try {
-          toast('Saving match URLs…');
-          const result = await api(`/mainlive/${encodeURIComponent(id)}/match-url`, {
-            method: 'POST',
-            body: JSON.stringify(matchUrlSaveBody(matchUrls)),
-          });
-          toast(mainLiveExtractToast(result));
           renderMainLive();
         } catch (err) {
           toast(err.message, 'error');
@@ -1098,19 +1034,10 @@
       });
     };
 
-    let pageUrls = mainLivePageUrls(m);
-    const capturePageUrls = () => {
-      const box = card.querySelector('#ml-match-urls');
-      if (box) pageUrls = readMatchUrls(box);
-    };
-
     const renderList = () => {
       card.innerHTML = `
         <h3>Streams · ${esc(m.homeTeam)} vs ${esc(m.awayTeam)}</h3>
-        <p class="muted" style="margin-top:0">Add as many match page URLs as this match needs. Each hand-entered stream saves m3u8, User-Agent, Referer, Origin, and Cookie.</p>
-        <div id="ml-match-urls" style="margin-bottom:8px"></div>
-        <button type="button" class="secondary" id="ml-find-m3u8">Find m3u8</button>
-        <p class="muted" style="margin-top:0">${m.matchUrlStatus ? `Extract: ${esc(m.matchUrlStatus)}${m.matchUrlExtractError ? ` (${esc(m.matchUrlExtractError)})` : ''}` : ''}</p>
+        <p class="muted" style="margin-top:0">Each stream saves m3u8, User-Agent, Referer, Origin, and Cookie.</p>
         <div id="ml-stream-list">
           ${streams.map((s, i) => `
             <div class="ml-stream-edit" data-i="${i}">
@@ -1134,10 +1061,8 @@
           <button type="button" class="ghost" id="ml-close">Close</button>
         </div>
       `;
-      mountMatchUrlEditor(card.querySelector('#ml-match-urls'), pageUrls);
       card.querySelectorAll('[data-del]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          capturePageUrls();
           syncFromDom();
           const i = Number(btn.closest('[data-i]').dataset.i);
           streams.splice(i, 1);
@@ -1145,7 +1070,6 @@
         });
       });
       card.querySelector('#ml-add')?.addEventListener('click', () => {
-        capturePageUrls();
         syncFromDom();
         streams.push({
           name: 'SD',
@@ -1155,27 +1079,6 @@
         renderList();
       });
       card.querySelector('#ml-close')?.addEventListener('click', () => overlay.remove());
-      card.querySelector('#ml-find-m3u8')?.addEventListener('click', async () => {
-        const matchUrls = readMatchUrls(card.querySelector('#ml-match-urls'));
-        if (!matchUrls.length) {
-          toast('Enter a match page URL', 'error');
-          return;
-        }
-        try {
-          toast('Saving match URLs…');
-          const result = await api(`/mainlive/${encodeURIComponent(matchId)}/match-url`, {
-            method: 'POST',
-            body: JSON.stringify(matchUrlSaveBody(matchUrls)),
-          });
-          const extraction = result?.extraction;
-          const quiet = extraction?.ok || extraction?.queued || extraction?.skipped;
-          toast(mainLiveExtractToast(result), quiet ? undefined : 'error');
-          overlay.remove();
-          renderMainLive();
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      });
       card.querySelector('#ml-save')?.addEventListener('click', async () => {
         syncFromDom();
         const next = streams.filter((s) => s.url);

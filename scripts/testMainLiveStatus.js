@@ -276,7 +276,7 @@ assert.throws(
       status: 'Scheduled',
       matchUrls: [{ url: 'https://example.com/match/one', source: 'cakhia' }],
     }),
-  /matchurl1 is already used/
+  /already used/
 );
 const retried = svc.update(withPages.matchId, {
   matchUrls: [{ url: 'https://example.com/match/retry', source: 'cakhia' }],
@@ -290,18 +290,18 @@ assert.throws(
         { url: 'https://example.com/match/retry', source: 'xoilac' },
       ],
     }),
-  /matchurl2 duplicates/
+  /already on this match/
 );
 
-assert.strictEqual(pageRow.matchurl1, 'https://example.com/match/one');
-assert.strictEqual(pageRow.matchurl2, 'https://example.com/match/two');
-assert.strictEqual(pageRow.matchurl3, undefined);
-assert.strictEqual(pageRow.search, false, 'search defaults to false in mainlive.json');
+assert.strictEqual(pageRow.matchurl1, undefined);
+assert.strictEqual(pageRow.matchurl2, undefined);
+assert.strictEqual(pageRow.search, undefined);
 const searched = svc.update(withPages.matchId, { search: true });
-assert.strictEqual(searched.search, true);
+assert.strictEqual(searched.search, undefined);
 const republished = svc.toDeliveryPayload();
 const searchedRow = republished.matches.find((row) => row.matchId === withPages.matchId);
-assert.strictEqual(searchedRow.search, true, 'search true is published on the match');
+assert.strictEqual(searchedRow.search, undefined);
+assert.strictEqual(searchedRow.matchurl1, undefined);
 assert.strictEqual(searchedRow.embed, null);
 assert.strictEqual(searchedRow.pairs, undefined);
 

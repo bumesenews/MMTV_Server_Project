@@ -92,7 +92,6 @@ class MainLiveService {
       status,
       pinned: Boolean(input.pinned),
       featured: Boolean(input.featured),
-      search: Boolean(input.search),
       embed: normalizeEmbed(input.embed),
       streams,
       hasStreams: streams.length > 0,
@@ -136,7 +135,6 @@ class MainLiveService {
       'awayLogo',
       'pinned',
       'featured',
-      'search',
     ]) {
       if (patch[key] !== undefined) {
         if (
@@ -144,12 +142,15 @@ class MainLiveService {
           String(patch[key] || '').trim() === ''
         ) {
           next[key] = null;
-        } else if (key === 'pinned' || key === 'featured' || key === 'search') {
+        } else if (key === 'pinned' || key === 'featured') {
           next[key] = Boolean(patch[key]);
         } else {
           next[key] = patch[key];
         }
       }
+    }
+    if (Object.prototype.hasOwnProperty.call(next, 'search')) {
+      delete next.search;
     }
 
     if (patch.embed !== undefined) {
@@ -515,16 +516,13 @@ class MainLiveService {
   }
 }
 
-/** Copy admin match pages onto mainlive.json as matchurl1, matchurl2, ... */
+/** Public mainlive.json keeps embed. Numbered matchurl fields and search are not published. */
 function attachPublishedMatchUrls(published, stored) {
   const next = published && typeof published === 'object' ? { ...published } : {};
-  const urls = matchUrlEntries(stored)
-    .map((row) => String(row?.url || '').trim())
-    .filter(Boolean);
-  urls.forEach((url, index) => {
-    next[`matchurl${index + 1}`] = url;
-  });
-  next.search = Boolean(stored?.search);
+  for (const key of Object.keys(next)) {
+    if (/^matchurl\d+$/i.test(key)) delete next[key];
+  }
+  delete next.search;
   next.embed = normalizeEmbed(stored?.embed);
   return next;
 }
@@ -585,38 +583,36 @@ function assertNoDuplicatePostedUrls(rows) {
     if (!url) continue;
     slot += 1;
     if (seen.has(url)) {
-      throw new Error(`matchurl${slot} duplicates another URL on this match: ${url}`);
+      throw new Error(`This page URL is already on this match: ${url}`);
     }
     seen.add(url);
   }
 }
 
-/** A page URL can belong to only one MainLive match, including matchurl1 retries. */
+/** A page URL can belong to only one MainLive match. */
 function assertUniqueMainLiveMatchUrls(all, matchId, urls) {
   const taken = new Map();
   for (const [id, match] of Object.entries(all || {})) {
     if (id === matchId) continue;
-    matchUrlEntries(match).forEach((row, index) => {
+    matchUrlEntries(match).forEach((row) => {
       const url = normalizeAdminPageUrl(row.url);
       if (!url || taken.has(url)) return;
-      taken.set(url, { match, slot: `matchurl${index + 1}` });
+      taken.set(url, match);
     });
   }
   const seen = new Set();
-  urls.forEach((row, index) => {
+  urls.forEach((row) => {
     const url = normalizeAdminPageUrl(row?.url);
     if (!url) return;
-    const slot = `matchurl${index + 1}`;
     if (seen.has(url)) {
-      throw new Error(`${slot} duplicates another URL on this match: ${url}`);
+      throw new Error(`This page URL is already on this match: ${url}`);
     }
     seen.add(url);
     const other = taken.get(url);
     if (!other) return;
     const label =
-      [other.match.homeTeam, other.match.awayTeam].filter(Boolean).join(' vs ') ||
-      other.match.matchId;
-    throw new Error(`${slot} is already used on ${label} (${other.slot}): ${url}`);
+      [other.homeTeam, other.awayTeam].filter(Boolean).join(' vs ') || other.matchId;
+    throw new Error(`This page URL is already used on ${label}: ${url}`);
   });
 }
 
