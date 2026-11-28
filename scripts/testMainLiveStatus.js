@@ -265,6 +265,34 @@ const withPages = svc.create({
 });
 const published = svc.toDeliveryPayload();
 const pageRow = published.matches.find((row) => row.matchId === withPages.matchId);
+assert.throws(
+  () =>
+    svc.create({
+      homeTeam: 'Dup Home',
+      awayTeam: 'Dup Away',
+      league: 'Test League',
+      date: '2026-12-01',
+      time: '21:00',
+      status: 'Scheduled',
+      matchUrls: [{ url: 'https://example.com/match/one', source: 'cakhia' }],
+    }),
+  /matchurl1 is already used/
+);
+const retried = svc.update(withPages.matchId, {
+  matchUrls: [{ url: 'https://example.com/match/retry', source: 'cakhia' }],
+});
+assert.strictEqual(retried.matchUrl, 'https://example.com/match/retry');
+assert.throws(
+  () =>
+    svc.update(withPages.matchId, {
+      matchUrls: [
+        { url: 'https://example.com/match/retry', source: 'cakhia' },
+        { url: 'https://example.com/match/retry', source: 'xoilac' },
+      ],
+    }),
+  /matchurl2 duplicates/
+);
+
 assert.strictEqual(pageRow.matchurl1, 'https://example.com/match/one');
 assert.strictEqual(pageRow.matchurl2, 'https://example.com/match/two');
 assert.strictEqual(pageRow.matchurl3, undefined);

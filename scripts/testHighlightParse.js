@@ -63,7 +63,12 @@ assert('day-month helper', parseDayMonthDate('20', '08', '2026') === '2026-08-20
 
 {
   const { isTransientHttpError } = require('../src/sources/httpStreamExtractor');
-  const { isBrowserLaunchError, isBrowserLauncherError } = require('../src/browser/puppeteerManager');
+  const {
+    isBrowserLaunchError,
+    isBrowserLauncherError,
+    isProtocolTimeoutError,
+    resolveProtocolTimeoutMs,
+  } = require('../src/browser/puppeteerManager');
   assert(
     'socket hang up is retried',
     isTransientHttpError({ message: 'socket hang up', code: 'ECONNRESET' })
@@ -83,6 +88,28 @@ assert('day-month helper', parseDayMonthDate('20', '08', '2026') === '2026-08-20
     typeof isBrowserLauncherError === 'function' &&
       isBrowserLauncherError(new Error('Failed to launch the browser process'))
   );
+  const networkEnableTimeout = new Error(
+    "ProtocolError: Network.enable timed out. Increase the 'protocolTimeout' setting in launch/connect calls for a higher timeout if needed."
+  );
+  assert(
+    'Network.enable timeout is a recoverable launch error',
+    isProtocolTimeoutError(networkEnableTimeout) && isBrowserLaunchError(networkEnableTimeout)
+  );
+  const prevProtocolTimeout = process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS;
+  delete process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS;
+  assert(
+    'default CDP protocol timeout is 180s',
+    resolveProtocolTimeoutMs(45000) === 180000
+  );
+  process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS = '1000';
+  assert(
+    'protocol timeout under 30s is ignored',
+    resolveProtocolTimeoutMs(45000) === 180000
+  );
+  process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS = '240000';
+  assert('protocol timeout env override', resolveProtocolTimeoutMs(45000) === 240000);
+  if (prevProtocolTimeout === undefined) delete process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS;
+  else process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS = prevProtocolTimeout;
 }
 
 {

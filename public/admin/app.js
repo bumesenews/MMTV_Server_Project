@@ -677,7 +677,7 @@
             <div class="ml-block-head">
               <h4>Match page URLs</h4>
             </div>
-            <p class="muted" style="margin:0">Add one page per row. Use <strong>+ Add URL</strong> for more pages on the same match, and <strong>Remove</strong> to drop a row.</p>
+            <p class="muted" style="margin:0">Each page URL must be unique across MainLive. <code>matchurl1</code> is the URL used to retrieve the stream. If that attempt errors, enter a different unique URL and save it as <code>matchurl1</code>.</p>
             <div id="mainlive-match-urls"></div>
           </div>
           <div class="ml-block">

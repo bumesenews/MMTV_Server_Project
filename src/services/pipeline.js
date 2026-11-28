@@ -36,6 +36,7 @@ const {
 const { getScraperMonitor, isTimeoutError } = require('../monitor/scraper.monitor');
 const { getGithubMonitor } = require('../monitor/github.monitor');
 const { getTelegramService } = require('./telegram.service');
+const { isBrowserProtocolError } = require('../utils/streamExtractPolicy');
 const {
   syncMatchesForDelivery,
   readExistingMatches,
@@ -894,7 +895,18 @@ class Pipeline {
       };
     } catch (err) {
       logEvent(events.SCRAPER_ERROR, 'Pipeline fatal error', { error: err.message });
-      await getTelegramService().serverCrash(err).catch(() => {});
+      if (isBrowserProtocolError(err)) {
+        logger.warn('Pipeline browser protocol error — recycling browser', {
+          error: err.message,
+        });
+        try {
+          await this.browser?.close();
+        } catch {
+          // next scrape launches a fresh browser
+        }
+      } else {
+        await getTelegramService().serverCrash(err).catch(() => {});
+      }
       const kept = this.cache.keepPreviousOnFailure();
       this.lastRun = {
         ok: false,

@@ -20,6 +20,7 @@ module.exports = {
         NODE_OPTIONS: '--max-old-space-size=256 --expose-gc',
         PUPPETEER_HEADLESS: 'new',
         PUPPETEER_TIMEOUT_MS: '45000',
+        PUPPETEER_PROTOCOL_TIMEOUT_MS: '180000',
         PUPPETEER_BLOCK_RESOURCES: 'true',
         PUPPETEER_MAX_PAGES: '2',
         PUPPETEER_CONCURRENCY: '1',

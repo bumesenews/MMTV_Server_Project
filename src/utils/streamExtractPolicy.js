@@ -25,7 +25,7 @@ const VALIDATION_REASON = {
 
 function isBrowserProtocolError(raw) {
   const msg = String(raw?.message || raw || '');
-  return /detached Frame|Target closed|Session closed|Protocol error|Browser disconnected|Execution context was destroyed|Cannot find context/i.test(
+  return /detached Frame|Target closed|Session closed|Protocol error|ProtocolError|Network\.enable timed out|Browser disconnected|Execution context was destroyed|Cannot find context/i.test(
     msg
   );
 }

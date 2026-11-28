@@ -16,6 +16,7 @@ const {
   playbackIntervalDays,
   readPlaybackState,
 } = require('./highlightPlayback');
+const { isBrowserProtocolError } = require('../utils/streamExtractPolicy');
 
 /**
  * Job schedule (Asia/Yangon) — 1GB RAM safe:
@@ -85,6 +86,17 @@ class Scheduler {
           await this.pipeline.run({ forceStreamCheck: false });
         } catch (err) {
           logger.error('Scheduled pipeline failed', { error: err.message });
+          if (isBrowserProtocolError(err)) {
+            logger.warn('Scheduled pipeline browser protocol error — not a server crash', {
+              error: err.message,
+            });
+            try {
+              await this.pipeline?.browser?.close();
+            } catch {
+              // next tick launches a fresh browser
+            }
+            return;
+          }
           try {
             const { getTelegramService } = require('./telegram.service');
             await getTelegramService().serverCrash(err);

@@ -113,6 +113,8 @@ class MainLiveService {
       updatedAt: new Date().toISOString(),
     };
 
+    assertNoDuplicatePostedUrls(input.matchUrls);
+    assertUniqueMainLiveMatchUrls(existing, matchId, matchUrls);
     assignMatchUrls(match, matchUrls, null);
     existing[matchId] = match;
     this.store.write({ matches: existing });
@@ -190,7 +192,9 @@ class MainLiveService {
       patch.matchUrlSource !== undefined ||
       patch.source !== undefined
     ) {
+      assertNoDuplicatePostedUrls(patch.matchUrls);
       const urls = normalizeMatchUrlList(patch, matchUrlEntries(current));
+      assertUniqueMainLiveMatchUrls(all, matchId, urls);
       assignMatchUrls(next, urls, current);
     }
 
@@ -568,6 +572,52 @@ function normalizeMatchUrlList(input = {}, previous = []) {
     return prev.map((row, index) => (index === 0 ? { ...row, source } : row));
   }
   return prev;
+}
+
+function assertNoDuplicatePostedUrls(rows) {
+  if (!Array.isArray(rows)) return;
+  const seen = new Set();
+  let slot = 0;
+  for (const raw of rows) {
+    const url = normalizeAdminPageUrl(
+      typeof raw === 'string' ? raw : raw?.url || raw?.matchUrl || ''
+    );
+    if (!url) continue;
+    slot += 1;
+    if (seen.has(url)) {
+      throw new Error(`matchurl${slot} duplicates another URL on this match: ${url}`);
+    }
+    seen.add(url);
+  }
+}
+
+/** A page URL can belong to only one MainLive match, including matchurl1 retries. */
+function assertUniqueMainLiveMatchUrls(all, matchId, urls) {
+  const taken = new Map();
+  for (const [id, match] of Object.entries(all || {})) {
+    if (id === matchId) continue;
+    matchUrlEntries(match).forEach((row, index) => {
+      const url = normalizeAdminPageUrl(row.url);
+      if (!url || taken.has(url)) return;
+      taken.set(url, { match, slot: `matchurl${index + 1}` });
+    });
+  }
+  const seen = new Set();
+  urls.forEach((row, index) => {
+    const url = normalizeAdminPageUrl(row?.url);
+    if (!url) return;
+    const slot = `matchurl${index + 1}`;
+    if (seen.has(url)) {
+      throw new Error(`${slot} duplicates another URL on this match: ${url}`);
+    }
+    seen.add(url);
+    const other = taken.get(url);
+    if (!other) return;
+    const label =
+      [other.match.homeTeam, other.match.awayTeam].filter(Boolean).join(' vs ') ||
+      other.match.matchId;
+    throw new Error(`${slot} is already used on ${label} (${other.slot}): ${url}`);
+  });
 }
 
 function normalizeAdminPageUrl(raw) {

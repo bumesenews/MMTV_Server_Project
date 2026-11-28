@@ -7,6 +7,7 @@ const { ScraperMonitor, getScraperMonitor } = require('./scraper.monitor');
 const { GithubMonitor, getGithubMonitor } = require('./github.monitor');
 const { Pm2Monitor } = require('./pm2.monitor');
 const { DomainMonitor } = require('./domain.monitor');
+const { isProtocolTimeoutError } = require('../browser/puppeteerManager');
 
 /**
  * Boots Telegram monitors + process crash hooks + optional daily report.
@@ -58,12 +59,29 @@ function startMonitoring({ pipeline, env = process.env } = {}) {
     telegram.serverCrash(error).catch(() => {});
   };
 
+  // Network.enable timeout is a wedged Chromium CDP session, not a dead Node process.
+  const onProtocolTimeout = (error, label) => {
+    logger.warn(label, { error: error?.message || String(error) });
+    const browser = pipeline?.browser;
+    if (browser && typeof browser.close === 'function') {
+      browser.close().catch(() => {});
+    }
+  };
+
   process.on('uncaughtException', (err) => {
+    if (isProtocolTimeoutError(err)) {
+      onProtocolTimeout(err, 'Puppeteer Network.enable timed out');
+      return;
+    }
     onCrash(err, 'uncaughtException');
   });
 
   process.on('unhandledRejection', (reason) => {
     const err = reason instanceof Error ? reason : new Error(String(reason));
+    if (isProtocolTimeoutError(err)) {
+      onProtocolTimeout(err, 'Puppeteer Network.enable timed out');
+      return;
+    }
     onCrash(err, 'unhandledRejection');
   });
 

@@ -97,12 +97,37 @@ function isTargetClosedError(err) {
   );
 }
 
+/**
+ * CDP command timed out. Puppeteer throws this from NetworkManager.addClient
+ * while a frame target attaches: "ProtocolError: Network.enable timed out".
+ */
+function isProtocolTimeoutError(err) {
+  const m = String(err?.message || err || '');
+  return (
+    /Network\.enable timed out|protocolTimeout/i.test(m) ||
+    (/ProtocolError/i.test(m) && /timed out/i.test(m))
+  );
+}
+
 function isBrowserLaunchError(err) {
   const m = String(err?.message || err || '');
   return (
     /failed to launch the browser process|snap cgroup|not a snap cgroup|launch timeout/i.test(m) ||
-    isTargetClosedError(err)
+    isTargetClosedError(err) ||
+    isProtocolTimeoutError(err)
   );
+}
+
+/**
+ * Timeout for a single CDP command (Network.enable, Target.createTarget, …).
+ * Puppeteer's default is 180s. Navigation uses PUPPETEER_TIMEOUT_MS separately.
+ * A 30s cap makes Network.enable fail on a busy 1GB host before Chrome answers.
+ */
+function resolveProtocolTimeoutMs(navigationTimeoutMs) {
+  const raw = Number(process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 30000) return Math.floor(raw);
+  const nav = Number(navigationTimeoutMs);
+  return Math.max(180000, Number.isFinite(nav) && nav > 0 ? nav : 0);
 }
 
 /** Alias — older builds called this name and crashed with "is not defined". */
@@ -254,6 +279,10 @@ class PuppeteerManager {
     this.headless =
       options.headless !== undefined ? options.headless : resolveHeadlessMode();
     this.timeout = Number(options.timeout || process.env.PUPPETEER_TIMEOUT_MS || 45000);
+    this.protocolTimeout =
+      Number(options.protocolTimeout) > 0
+        ? Number(options.protocolTimeout)
+        : resolveProtocolTimeoutMs(this.timeout);
     this.userAgent = options.userAgent || DEFAULT_UA;
     this.restartEvery = Number(
       options.restartEvery ||
@@ -384,6 +413,7 @@ class PuppeteerManager {
         logger.info('Launching Puppeteer browser (puppeteer-core)', {
           headless: this.headless,
           timeout: this.timeout,
+          protocolTimeout: this.protocolTimeout,
           platform: process.platform,
           executablePath: exe,
           lowMemory: this.lowMemory,
@@ -399,7 +429,7 @@ class PuppeteerManager {
           defaultViewport: viewport,
           ignoreHTTPSErrors: true,
           timeout: Math.min(this.timeout, 20000),
-          protocolTimeout: Math.min(this.timeout, 30000),
+          protocolTimeout: this.protocolTimeout,
         };
 
         try {
@@ -544,13 +574,16 @@ class PuppeteerManager {
     try {
       return await this._createConfiguredPage();
     } catch (err) {
-      if (!isTargetClosedError(err)) {
+      if (!isTargetClosedError(err) && !isProtocolTimeoutError(err)) {
         this.releasePageSlot();
         throw err;
       }
-      logger.warn('Chromium target closed on newPage — relaunching once', {
-        error: String(err.message || err).split('\n')[0],
-      });
+      logger.warn(
+        isProtocolTimeoutError(err)
+          ? 'Network.enable timed out — relaunching browser once'
+          : 'Chromium target closed on newPage — relaunching once',
+        { error: String(err.message || err).split('\n')[0] }
+      );
       try {
         await this.close();
         return await this._createConfiguredPage();
@@ -975,6 +1008,8 @@ module.exports = {
   isBrowserLaunchError,
   isBrowserLauncherError,
   isTargetClosedError,
+  isProtocolTimeoutError,
+  resolveProtocolTimeoutMs,
   isSnapLauncher,
   LINUX_CHROMIUM_DEFAULT: LINUX_CHROMIUM_SNAP_WRAPPER,
   LINUX_CHROMIUM_SNAP_WRAPPER,

@@ -462,6 +462,16 @@ console.log('\n=== Source skip / retry policy ===');
     'detached Frame is a browser error, not HLS validation',
     isBrowserProtocolError("Attempted to use detached Frame 'ABC'") === true
   );
+  const networkEnableTimeout =
+    "ProtocolError: Network.enable timed out. Increase the 'protocolTimeout' setting in launch/connect calls for a higher timeout if needed.";
+  assert(
+    'Network.enable ProtocolError is a browser error',
+    isBrowserProtocolError(networkEnableTimeout) === true
+  );
+  assert(
+    'Network.enable timeout normalizes to BROWSER_ERROR',
+    normalizeValidationReason(networkEnableTimeout) === 'BROWSER_ERROR'
+  );
   const browserFail = aggregateValidationFields(
     {
       streams: [],
