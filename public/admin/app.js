@@ -31,6 +31,19 @@
     return data;
   }
 
+  function toastMainLive(res, okMessage) {
+    const gh = res?.published?.github || res?.github;
+    const warning = res?.published?.warning || res?.warning;
+    if (warning || gh?.reason === 'github_error' || gh?.reason === 'not_configured') {
+      toast(
+        `Saved on the server. GitHub was not updated: ${warning || gh?.error || gh?.reason}`,
+        'error'
+      );
+      return;
+    }
+    toast(okMessage);
+  }
+
   function toast(message, type = 'ok') {
     const el = $('#toast');
     el.textContent = message;
@@ -872,7 +885,10 @@
           created?.match?.time ||
             time12FromFields(fd.get('timeHour'), fd.get('timeMinute'), fd.get('timePeriod'))
         );
-        toast(`MainLive created · kickoff ${t} Asia/Yangon · ${streams.length} stream(s)`);
+        toastMainLive(
+          created,
+          `MainLive created · kickoff ${t} Asia/Yangon · ${streams.length} stream(s)`
+        );
         renderMainLive();
       } catch (err) {
         toast(err.message, 'error');
@@ -903,8 +919,8 @@
       tr.querySelector('[data-act="clear-stream-url"]')?.addEventListener('click', async () => {
         if (!confirm('Delete all stream URL(s) for this MainLive match?')) return;
         try {
-          await api(`/mainlive/${encodeURIComponent(id)}/stream-url`, { method: 'DELETE' });
-          toast('Stream URL deleted · mainlive.json published');
+          const cleared = await api(`/mainlive/${encodeURIComponent(id)}/stream-url`, { method: 'DELETE' });
+          toastMainLive(cleared, 'Stream URL deleted · mainlive.json published');
           renderMainLive();
         } catch (err) {
           toast(err.message, 'error');
@@ -913,11 +929,11 @@
       tr.querySelector('[data-act="save-embed"]')?.addEventListener('click', async () => {
         try {
           const embed = tr.querySelector('[data-act="embed"]')?.value || '';
-          await api(`/mainlive/${encodeURIComponent(id)}`, {
+          const saved = await api(`/mainlive/${encodeURIComponent(id)}`, {
             method: 'PATCH',
             body: JSON.stringify({ embed }),
           });
-          toast('Embed saved · mainlive.json published');
+          toastMainLive(saved, 'Embed saved · mainlive.json published');
           renderMainLive();
         } catch (err) {
           toast(err.message, 'error');

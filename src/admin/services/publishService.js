@@ -124,7 +124,7 @@ class PublishService {
       ok: true,
       delivery: delivery.mainlive,
       github,
-      warning: github.reason === 'github_error' ? github.error : null,
+      warning: githubPublishWarning(github),
     };
   }
 
@@ -289,7 +289,7 @@ class PublishService {
       delivery,
       summary: feedSummary(key, delivery),
       github,
-      warning: github.reason === 'github_error' ? github.error : null,
+      warning: githubPublishWarning(github),
     };
   }
 
@@ -459,7 +459,7 @@ class PublishService {
       delivery,
       changed,
       github,
-      warning: github.reason === 'github_error' ? github.error : null,
+      warning: githubPublishWarning(github),
     };
   }
 
@@ -487,4 +487,16 @@ class PublishService {
   }
 }
 
-module.exports = { PublishService };
+function githubPublishWarning(github) {
+  if (!github || github.uploaded) return null;
+  const reason = github.reason || '';
+  if (reason === 'unchanged' || reason === 'local_unchanged' || reason === 'missing') {
+    return null;
+  }
+  if (reason === 'not_configured') {
+    return 'GitHub token is not loaded. Put the new token in the server .env, then start PM2 again so it replaces the old token.';
+  }
+  return github.error || github.hint || `GitHub upload failed (${reason})`;
+}
+
+module.exports = { PublishService, githubPublishWarning };

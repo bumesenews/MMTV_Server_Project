@@ -405,6 +405,21 @@ class GitHubService {
       }
     }
 
+    const failed = Object.values(feeds).filter(
+      (row) => row && (row.reason === 'github_error' || row.error)
+    );
+    if (failed.length) {
+      return {
+        uploaded: anyUploaded,
+        reason: 'github_error',
+        error: failed.map((row) => row.error).filter(Boolean).join('; ') || 'GitHub upload failed',
+        hint: failed.find((row) => row.hint)?.hint || null,
+        status: failed.find((row) => row.status)?.status || null,
+        feeds,
+        paths: { ...this.paths },
+      };
+    }
+
     return {
       uploaded: anyUploaded,
       reason: anyUploaded ? 'changed' : 'unchanged',

@@ -1,4 +1,6 @@
-require('dotenv').config();
+// override: PM2 keeps the previous GITHUB_TOKEN in the process environment.
+// Without this, editing .env and restarting still uploads with the old token.
+require('dotenv').config({ override: true });
 
 const { logger } = require('./utils/logger');
 const { assertProductionEnv } = require('./utils/productionChecks');
@@ -32,6 +34,23 @@ async function main() {
       adminPanel: `http://${host}:${port}/admin`,
     });
     monitoring.telegram.serverStarted().catch(() => {});
+    // Saved MainLive rows are not retried by the match scraper. Push them on
+    // boot so a token change reaches GitHub without another admin edit.
+    if (admin.mainLive?.list?.().length) {
+      admin.publish
+        .publishMainLive({ actor: 'boot' })
+        .then((result) => {
+          logger.info('Boot MainLive GitHub publish', {
+            matches: result?.delivery?.matchCount ?? null,
+            uploaded: result?.github?.uploaded === true,
+            reason: result?.github?.reason || null,
+            error: result?.warning || result?.github?.error || null,
+          });
+        })
+        .catch((err) => {
+          logger.error('Boot MainLive GitHub publish failed', { error: err.message });
+        });
+    }
   });
 
   const scheduler = new Scheduler(pipeline, process.env);
