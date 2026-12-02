@@ -674,6 +674,10 @@ console.log('\n=== TEST 11 manual status survives admin-match sync ===');
   const locked = setManualMatchStatus(emptyAdminMatchDoc(), fixture.matchId, 'END', fixture);
   check('manual END stored on admin-match meta', locked.meta.manualStatuses[fixture.matchId].status === 'END');
   check('manual END is locked', locked.meta.manualStatuses[fixture.matchId].statusLocked === true);
+  check(
+    'manual END is removed from the admin-match list',
+    locked.matches.every((match) => match.matchId !== fixture.matchId)
+  );
 
   const autoPreparing = {
     ...fixture,
@@ -701,13 +705,10 @@ console.log('\n=== TEST 11 manual status survives admin-match sync ===');
   check('manual LIVE is kept too', liveApplied[0].status === 'LIVE' && liveApplied[0].manualStatus === 'LIVE');
 
   const dropped = overlayManualStatusesForAdmin([], locked);
-  check(
-    'admin reload still shows a manual END that left the public feed',
-    dropped.length === 1 && dropped[0].status === 'END' && dropped[0].homeTeam === 'Cagliari'
-  );
+  check('admin reload omits a manual END that left the public feed', dropped.length === 0);
 
   const reopened = overlayManualStatusesForAdmin([autoPreparing], locked);
-  check('admin reload replaces PREPARING with saved END', reopened[0].status === 'END' && reopened.length === 1);
+  check('admin reload drops a match the admin ended', reopened.length === 0);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

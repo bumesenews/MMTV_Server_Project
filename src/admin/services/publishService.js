@@ -361,11 +361,9 @@ class PublishService {
     );
 
     // Refuse accidental empty scrape overwrite. Allow clearing when every
-    // remaining row expired (kickoff+2h) so yesterday's END matches do not stick.
-    const intentionalEmptyCleanup =
-      sync.removedExpired > 0 &&
-      sync.matches.length === 0 &&
-      !(Array.isArray(withOverrides) && withOverrides.length > 0);
+    // remaining row was removed as ended or past kickoff+2h, including a
+    // manual End of the last match still present in the pre-sync list.
+    const intentionalEmptyCleanup = allowEmptyMatchesFeed(sync);
     if (
       this.cache.isEmptyPayload(payload) &&
       previous?.matches?.length &&

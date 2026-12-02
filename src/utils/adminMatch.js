@@ -416,9 +416,14 @@ function applyStoredManualStatus(match, doc) {
  * Write one admin-picked status onto admin-match.json.
  * Stored under meta.manualStatuses so a later full sync cannot replace it.
  */
+function isEndedAdminStatus(status) {
+  const value = String(status || '').trim().toLowerCase();
+  return value === 'end' || value === 'ended' || value === 'finished';
+}
+
 function setManualMatchStatus(doc, matchId, status, snapshot = null) {
   const id = String(matchId || '').trim();
-  const nextStatus = String(status || '').trim();
+  const nextStatus = isEndedAdminStatus(status) ? 'END' : String(status || '').trim();
   if (!id || !nextStatus) throw new Error('matchId and status are required');
   const base = toAdminMatchDoc(doc || emptyAdminMatchDoc());
   const manualStatuses = collectManualStatuses(base);
@@ -433,15 +438,19 @@ function setManualMatchStatus(doc, matchId, status, snapshot = null) {
     updatedAt: new Date().toISOString(),
     ...(snap ? { snapshot: { ...snap, status: nextStatus, statusLocked: true } } : {}),
   };
-  const matches = listAdminEntries(base).map((match) => {
-    if (match.matchId !== id) return match;
-    return {
-      ...match,
-      status: nextStatus,
-      manualStatus: nextStatus,
-      statusLocked: true,
-    };
-  });
+  // A manual End leaves the Match list. The lock stays so the next scrape
+  // cannot put the same fixture back before kickoff+2h.
+  const matches = listAdminEntries(base)
+    .filter((match) => !(match.matchId === id && nextStatus === 'END'))
+    .map((match) => {
+      if (match.matchId !== id) return match;
+      return {
+        ...match,
+        status: nextStatus,
+        manualStatus: nextStatus,
+        statusLocked: true,
+      };
+    });
   return toAdminMatchDoc({
     ...base,
     matches,
@@ -533,14 +542,16 @@ function applyAdminMatchDocToMatches(matches = [], doc) {
 }
 
 /**
- * Admin panel list: saved manual status wins, including matches the public
- * feed already dropped (for example a manual END).
+ * Admin panel list: saved manual status wins. A manual End is omitted —
+ * that row has left the Match list and must not be put back from its snapshot.
  */
 function overlayManualStatusesForAdmin(matches, doc) {
-  const list = (matches || []).map((match) => applyStoredManualStatus(match, doc));
+  const list = (matches || [])
+    .map((match) => applyStoredManualStatus(match, doc))
+    .filter((match) => !isEndedAdminStatus(match.status) && !isEndedAdminStatus(match.manualStatus));
   const seen = new Set(list.map((match) => match.matchId).filter(Boolean));
   for (const [matchId, rec] of Object.entries(collectManualStatuses(doc))) {
-    if (seen.has(matchId)) continue;
+    if (seen.has(matchId) || isEndedAdminStatus(rec.status)) continue;
     const snap = rec.snapshot && typeof rec.snapshot === 'object' ? rec.snapshot : {};
     list.push({
       ...snap,
