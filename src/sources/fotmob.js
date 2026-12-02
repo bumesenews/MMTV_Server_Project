@@ -13,6 +13,7 @@ const {
 } = require('../utils/time');
 const { DEFAULT_UA } = require('../browser/puppeteerManager');
 const { teamLogoUrl, resolveLeagueIcon } = require('../utils/fotmobLogos');
+const { masHeaders, noteMasRejection } = require('./fotmobMas');
 const {
   H2H_MATCH_LIMIT,
   h2hPairKey,
@@ -49,6 +50,23 @@ class FotMobSource {
     return [todayYangon().toFormat('yyyyMMdd'), tomorrowYangon().toFormat('yyyyMMdd')];
   }
 
+  async getSignedJson(url, { timeout } = {}) {
+    const target = new URL(url);
+    const path = `${target.pathname}${target.search}`;
+    const once = async (refresh) =>
+      this.client.get(url, {
+        timeout,
+        headers: await masHeaders(path, { refresh }),
+        validateStatus: (s) => s < 500,
+      });
+    let res = await once(false);
+    if (res.status === 401 || res.status === 403) {
+      const decision = noteMasRejection(res.headers?.['x-mas-rejected'], res.headers?.date);
+      if (decision.retry) res = await once(decision.refresh);
+    }
+    return res;
+  }
+
   async fetchMatchesForDate(dateKey) {
     // FotMob current endpoint: /api/data/matches (legacy /api/matches returns 404)
     const candidates = [
@@ -61,9 +79,7 @@ class FotMobSource {
     for (const apiBase of candidates) {
       const url = `${apiBase}?date=${dateKey}&timezone=${encodeURIComponent('Asia/Yangon')}&ccode3=MMR`;
       try {
-        const { data, status } = await this.client.get(url, {
-          validateStatus: (s) => s < 500,
-        });
+        const { data, status } = await this.getSignedJson(url);
         if (status === 404) {
           lastError = new Error(`Request failed with status code 404`);
           continue;
@@ -96,9 +112,8 @@ class FotMobSource {
     for (const apiBase of candidates) {
       const url = `${apiBase}?matchId=${id}`;
       try {
-        const { data, status } = await this.client.get(url, {
+        const { data, status } = await this.getSignedJson(url, {
           timeout: Number(process.env.FOTMOB_H2H_TIMEOUT_MS || 15000),
-          validateStatus: (s) => s < 500,
         });
         if (status === 404) {
           lastError = new Error(`Request failed with status code 404`);
