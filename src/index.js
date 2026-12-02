@@ -66,8 +66,14 @@ async function main() {
       })
       .finally(() => {
         setTimeout(() => {
+          // Peak hours skip highlights. A feed older than 30 hours is already
+          // missing from GitHub, so catch up once instead of waiting for 05:00.
+          const highlight1 = pipeline.cache.getDelivery('highlight1');
+          const scrapedAt = Date.parse(highlight1?.scraped_at || '');
+          const stale =
+            !Number.isFinite(scrapedAt) || Date.now() - scrapedAt > 30 * 60 * 60 * 1000;
           pipeline
-            .runHighlights({ force: false })
+            .runHighlights({ force: stale })
             .catch((err) => {
               logger.error('Initial highlight job failed', { error: err.message });
             })

@@ -15,6 +15,7 @@ const { isDirectMediaUrl, unwrapEmbedTarget, extractOkCdnUrl } = require('./high
 
 const HOOFOOT_URL = 'https://hoofoot.com/';
 const DASFOOTBALL_URL = 'https://dasfootball.com/';
+const TIMESOCCER_URL = 'https://timesoccertv.com/';
 const SOCOLIVE_LIST_URL = 'https://socolivepp.tv/video-highlight/';
 const SOCOLIVE_HIGHLIGHT1_FALLBACK_BASE = 'https://socoliveza.tv/';
 const SOCOLIVE_HIGHLIGHT1_FALLBACK_LIST = 'https://socoliveza.tv/video-highlight/';
@@ -25,7 +26,7 @@ function isHighlightListDead(err) {
   return /ENOTFOUND|ERR_NAME_NOT_RESOLVED|EAI_AGAIN|getaddrinfo|ENODATA|ENEEDAUTH/i.test(msg);
 }
 const MATCH_DATE_RE = /_(\d{4})_(\d{2})_(\d{2})(?:[/?]|$)/;
-const ISO_URL_DATE_RE = /-(\d{4})-(\d{2})-(\d{2})(?:[/?#]|$)/;
+const ISO_URL_DATE_RE = /-(\d{4})-(\d{2})-(\d{2})(?:-\d+)?(?:[/?#]|$)/;
 const RECENT_DAYS = 7;
 const TIMEZONE = 'Asia/Yangon';
 /** 1GB host: never enrich more than this many videos per source per run. */
@@ -67,6 +68,8 @@ class HighlightSource {
       this.parser = 'socolive';
     } else if (configuredParser === 'dasfootball') {
       this.parser = 'dasfootball';
+    } else if (configuredParser === 'timesoccer' || configuredParser === 'timesoccertv') {
+      this.parser = 'timesoccer';
     } else {
       this.parser = 'hoofoot';
     }
@@ -77,7 +80,9 @@ class HighlightSource {
         ? 'https://socolivepp.tv/'
         : this.parser === 'dasfootball'
           ? DASFOOTBALL_URL
-          : HOOFOOT_URL);
+          : this.parser === 'timesoccer'
+            ? TIMESOCCER_URL
+            : HOOFOOT_URL);
     const listPath = this.config.paths?.list || this.config.paths?.home || '';
     this.listUrl = listPath ? this.absUrl(listPath, this.baseUrl) : this.baseUrl;
     if (this.parser === 'socolive' && !listPath) {
@@ -161,7 +166,112 @@ class HighlightSource {
   parseHighlights(html) {
     if (this.parser === 'socolive') return this.parseConfigDrivenHighlights(html);
     if (this.parser === 'dasfootball') return this.parseDasfootballHighlights(html);
+    if (this.parser === 'timesoccer') return this.parseTimesoccerHighlights(html);
     return this.parseHoofootHighlights(html);
+  }
+
+  /**
+   * timesoccertv.com/video/ is a tagDiv archive. The match day is the post
+   * <time datetime>. Playable files are resolved later from the article.
+   */
+  parseTimesoccerHighlights(html) {
+    const $ = load(html);
+    const items = [];
+    const seen = new Set();
+    $('.td-module-container').each((_, element) => {
+      const card = $(element);
+      const anchor = card.find('h3 a[href]').first();
+      const href = anchor.attr('href') || '';
+      const url = this.absUrl(href);
+      if (!url || seen.has(url) || !/timesoccertv\.com/i.test(url)) return;
+      if (/\/video\/?(?:page\/\d+\/?)?$/i.test(url)) return;
+      seen.add(url);
+
+      const datetime = String(card.find('time').first().attr('datetime') || '');
+      const title = anchor.text().replace(/\s+/g, ' ').trim() || anchor.attr('title') || '';
+      const style = card.find('[style*="background-image"]').first().attr('style') || '';
+      const slug = dasfootballSlug(url);
+      items.push({
+        id: `${this.name}:${slug || url}`,
+        title,
+        img: this.absUrl(cssBackgroundUrl(style) || card.find('img').first().attr('src')) || '',
+        url,
+        matchDate: datetime.slice(0, 10) || this.extractMatchDateKey(url),
+        embedUrl: null,
+        m3u8: null,
+      });
+    });
+    return items;
+  }
+
+  /**
+   * Article player. OK.ru and a direct MP4/HLS file are usable.
+   * Other embed hosts on this site often render a blank frame, so they are ignored.
+   */
+  extractTimesoccerEmbed(html, pageUrl) {
+    const $ = load(html);
+    const sources = [];
+    $('.tdb-block-inner iframe, .td-post-content iframe, .td-post-content video, .td-post-content source').each(
+      (_, element) => {
+        const node = $(element);
+        const src = node.attr('src') || node.attr('href') || '';
+        const abs = this.absUrl(src, pageUrl);
+        if (abs) sources.push(abs);
+      }
+    );
+    const text = unescapeDasfootball(html);
+    const ok = text.match(/(?:https?:)?\/\/ok\.ru\/videoembed\/\d+[^"'\\\s]*/i);
+    if (ok) sources.unshift(this.absUrl(ok[0], pageUrl));
+    const file = text.match(/https?:\/\/[^"'\\\s]+\.(?:mp4|m3u8)(?:\?[^"'\\\s]*)?/i);
+    if (file) sources.unshift(file[0]);
+    return (
+      sources.find((url) => /ok\.ru\/videoembed\/\d+/i.test(url) || isDirectMediaUrl(url)) || null
+    );
+  }
+
+  async collectTimesoccer(allowed) {
+    const highlights = [];
+    const seen = new Set();
+    const candidateCap = Math.max(this.maxItems, Number(this.config.maxCandidates || 24));
+    const oldest = [...allowed].sort()[0];
+
+    for (let page = 1; page <= this.maxPages; page += 1) {
+      const url = this.listPageUrl(page);
+      let html = '';
+      try {
+        html = await this.fetchListHtml(url, { allowPuppeteer: false });
+      } catch (err) {
+        logger.warn('Timesoccer list page failed', { url, error: err.message });
+        break;
+      }
+      const parsed = this.parseTimesoccerHighlights(html).map((item) => ({
+        ...item,
+        matchDate: this.dateHelper.normalizeDate(item.matchDate || item.url) || item.matchDate,
+      }));
+      if (!parsed.length) break;
+
+      let older = 0;
+      for (const item of parsed) {
+        if (!item.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        if (item.matchDate && allowed.has(item.matchDate)) {
+          highlights.push(item);
+          if (highlights.length >= candidateCap) break;
+        } else if (item.matchDate && oldest && item.matchDate < oldest) {
+          older += 1;
+        }
+      }
+      logger.info('Timesoccer list page', {
+        page,
+        parsed: parsed.length,
+        kept: highlights.length,
+      });
+      if (highlights.length >= candidateCap) break;
+      if (parsed.length && older === parsed.length) break;
+    }
+
+    logger.info('Timesoccer list complete', { count: highlights.length, recentDays: this.recentDays });
+    return highlights;
   }
 
   /**
@@ -196,6 +306,9 @@ class HighlightSource {
 
     if (items.length) return items;
 
+    const fixtures = this.parseDasfootballFixtureCards(html);
+    if (fixtures.length) return fixtures;
+
     const $ = load(html);
     $('a[href*="-highlights-"]').each((_, element) => {
       const href = $(element).attr('href') || '';
@@ -222,6 +335,150 @@ class HighlightSource {
       });
     });
     return items;
+  }
+
+  /**
+   * Current dasfootball league pages list finished matches as /match/… cards.
+   * Only the "Watch highlights" link is a real video; kickoff rows are not.
+   */
+  parseDasfootballFixtureCards(html) {
+    const $ = load(html);
+    const items = [];
+    const seen = new Set();
+    $('a.ls-video[href*="/match/"]').each((_, element) => {
+      const anchor = $(element);
+      const href = String(anchor.attr('href') || '').split('#')[0];
+      const url = this.absUrl(href);
+      if (!url || seen.has(url) || !/\/match\//i.test(url)) return;
+      const slug = dasfootballSlug(url);
+      const matchDate = this.extractMatchDateKey(url);
+      if (!matchDate) return;
+      seen.add(url);
+
+      const row = anchor.closest('li');
+      const teams = row
+        .find('.ls-team')
+        .map((__, team) => $(team).children('span').last().text().replace(/\s+/g, ' ').trim())
+        .get()
+        .filter(Boolean);
+      const title =
+        teams.length >= 2 ? `${teams[0]} vs ${teams[1]}` : titleFromDasfootballSlug(slug);
+      const imgs = row.find('img');
+      items.push({
+        id: `${this.name}:${slug || url}`,
+        title,
+        img: '',
+        url,
+        matchDate,
+        embedUrl: null,
+        m3u8: null,
+        homeTeam: teams[0] || null,
+        awayTeam: teams[1] || null,
+        homeLogo: this.absUrl(imgs.eq(0).attr('src')) || null,
+        awayLogo: this.absUrl(imgs.eq(1).attr('src')) || null,
+      });
+    });
+
+    // Some Watch-highlights links exist only in the Next.js flight payload.
+    const flight = unescapeDasfootball(html);
+    for (const match of flight.matchAll(/\/match\/([a-z0-9-]+)\/#highlights/gi)) {
+      const slug = match[1];
+      const url = this.absUrl(`/match/${slug}/`);
+      const matchDate = this.extractMatchDateKey(url);
+      if (!url || seen.has(url) || !matchDate) continue;
+      seen.add(url);
+      items.push({
+        id: `${this.name}:${slug}`,
+        title: titleFromDasfootballSlug(slug),
+        img: '',
+        url,
+        matchDate,
+        embedUrl: null,
+        m3u8: null,
+      });
+    }
+    return items;
+  }
+
+  dasfootballLeaguePaths() {
+    const configured = this.config.paths?.leagues;
+    if (Array.isArray(configured) && configured.length) return configured.map(String);
+    return [
+      '/premier-league-highlights/',
+      '/la-liga-highlights/',
+      '/serie-a-highlights/',
+      '/bundesliga-highlights/',
+      '/ligue-1-highlights/',
+    ];
+  }
+
+  /**
+   * Homepage VideoObject rows stopped on 2026-11-21. League date pages still
+   * link finished matches, and each match page embeds a Streamable MP4.
+   */
+  async collectDasfootball(allowed) {
+    const highlights = [];
+    const seen = new Set();
+    const pushAll = (items) => {
+      for (const item of items) {
+        const matchDate = this.dateHelper.normalizeDate(item.matchDate || item.url) || item.matchDate;
+        if (!item.url || seen.has(item.url) || !matchDate || !allowed.has(matchDate)) continue;
+        seen.add(item.url);
+        highlights.push({ ...item, matchDate });
+        if (this.maxItems > 0 && highlights.length >= this.maxItems) return true;
+      }
+      return false;
+    };
+
+    try {
+      const html = await this.fetchListHtml(this.listUrl, { allowPuppeteer: false });
+      if (pushAll(this.parseHighlights(html))) return highlights;
+    } catch (err) {
+      logger.warn('Dasfootball homepage fetch failed', {
+        source: this.name,
+        url: this.listUrl,
+        error: err.message,
+      });
+    }
+
+    const dates = [...allowed].sort().reverse();
+    const leagues = this.dasfootballLeaguePaths();
+    const fetchCap = Math.max(1, Number(this.config.maxListPages || 20));
+    let fetches = 0;
+
+    for (const date of dates) {
+      for (const league of leagues) {
+        if (this.maxItems > 0 && highlights.length >= this.maxItems) break;
+        if (fetches >= fetchCap) break;
+        const path = String(league).startsWith('/') ? league : `/${league}`;
+        const url = this.absUrl(`${path.replace(/\/$/, '')}/?date=${date}`);
+        fetches += 1;
+        const previousBase = this.listFetchBase;
+        let html = '';
+        try {
+          html = await this.fetchListHtml(url, { allowPuppeteer: false });
+        } catch (err) {
+          logger.warn('Dasfootball league page failed', { url, error: err.message });
+          continue;
+        } finally {
+          this.listFetchBase = previousBase;
+        }
+        const before = highlights.length;
+        pushAll(this.parseDasfootballFixtureCards(html));
+        logger.info('Dasfootball league page', {
+          url,
+          added: highlights.length - before,
+          kept: highlights.length,
+        });
+      }
+    }
+
+    logger.info('Dasfootball list complete', {
+      fetches,
+      count: highlights.length,
+      recentDays: this.recentDays,
+    });
+    return highlights;
   }
 
   parseHoofootHighlights(html) {
@@ -558,24 +815,11 @@ class HighlightSource {
 
     let highlights = [];
     if (this.parser === 'dasfootball') {
-      try {
-        const html = await this.fetchListHtml(this.listUrl, { allowPuppeteer: true });
-        const allowedDas = this.getAllowedDates();
-        highlights = this.parseHighlights(html)
-          .map((h) => ({
-            ...h,
-            matchDate: this.dateHelper.normalizeDate(h.matchDate || h.url) || h.matchDate,
-          }))
-          .filter((h) => h.matchDate && allowedDas.has(h.matchDate));
-        if (this.maxItems > 0) highlights = highlights.slice(0, this.maxItems);
-      } catch (err) {
-        logger.warn('Dasfootball list fetch failed', {
-          source: this.name,
-          url: this.listUrl,
-          error: err.message,
-        });
-        highlights = [];
-      }
+      highlights = await this.collectDasfootball(this.getAllowedDates());
+    }
+
+    if (this.parser === 'timesoccer') {
+      highlights = await this.collectTimesoccer(this.getAllowedDates());
     }
 
     if (this.parser === 'hoofoot') {
@@ -651,7 +895,7 @@ class HighlightSource {
       });
     }
 
-    const result = highlights.map((h) => {
+    let result = highlights.map((h) => {
       const media = isDirectMediaUrl(h.m3u8);
       let referer = h.embedUrl || h.url || this.baseUrl;
       if (/okcdn\.ru/i.test(media || '')) referer = 'https://ok.ru/';
@@ -673,6 +917,21 @@ class HighlightSource {
         source: this.name,
       };
     });
+
+    // A finished-match card with no Streamable file is not a highlight.
+    // Dropping it lets the pipeline keep the previous file instead of blanks.
+    if (this.parser === 'dasfootball' || this.parser === 'timesoccer') {
+      const withMedia = result.filter((item) => item.m3u8);
+      if (withMedia.length !== result.length) {
+        logger.info('Highlights without a video file dropped', {
+          source: this.name,
+          kept: withMedia.length,
+          dropped: result.length - withMedia.length,
+        });
+      }
+      const limit = this.maxItems > 0 ? this.maxItems : withMedia.length;
+      result = withMedia.slice(0, limit);
+    }
 
     logEvent(events.SCRAPER_SUCCESS, 'Highlight scrape success', {
       source: this.name,
@@ -759,8 +1018,13 @@ class HighlightSource {
 
     try {
       pageHtml = await axiosGetHtml(item.url, { referer: this.listUrl || this.baseUrl });
-      embedUrl = this.extractEmbedFromHtml(pageHtml, item.url);
-      m3u8 = this.extractPageM3u8(pageHtml, item.url);
+      if (this.parser === 'timesoccer') {
+        embedUrl = this.extractTimesoccerEmbed(pageHtml, item.url);
+        m3u8 = mediaFileUrl(embedUrl) || extractDasfootballContentUrl(pageHtml);
+      } else {
+        embedUrl = this.extractEmbedFromHtml(pageHtml, item.url);
+        m3u8 = this.extractPageM3u8(pageHtml, item.url) || extractDasfootballContentUrl(pageHtml);
+      }
     } catch (err) {
       logger.debug('Highlight match axios failed', {
         title: item.title,
@@ -786,7 +1050,7 @@ class HighlightSource {
     embedUrl = unwrapEmbedTarget(embedUrl) || embedUrl;
     m3u8 = isDirectMediaUrl(m3u8);
 
-    if (!embedUrl && this.browser && this.parser !== 'socolive') {
+    if (!embedUrl && this.browser && this.parser !== 'socolive' && this.parser !== 'timesoccer') {
       await runExclusivePuppeteerTask(async () => {
         const page = await this.browser.newPage();
         try {
@@ -858,7 +1122,7 @@ class HighlightSource {
     }
 
     // 2) puppeteer-core fallback (skip for highlight2 — too heavy on 1GB when paging 5 days)
-    if (!this.browser || this.parser === 'socolive') return null;
+    if (!this.browser || this.parser === 'socolive' || this.parser === 'timesoccer') return null;
 
     return runExclusivePuppeteerTask(async () => {
       const page = await this.browser.newInterceptPage([/\.m3u8/i]);
@@ -892,7 +1156,10 @@ function dasfootballSlug(url) {
 }
 
 function titleFromDasfootballSlug(slug) {
-  const parts = String(slug || '').replace(/-highlights-\d{4}-\d{2}-\d{2}$/i, '').split('-vs-');
+  const parts = String(slug || '')
+    .replace(/-highlights-\d{4}-\d{2}-\d{2}$/i, '')
+    .replace(/-\d{4}-\d{2}-\d{2}-\d+$/i, '')
+    .split('-vs-');
   const cap = (value) =>
     String(value || '')
       .split('-')
@@ -900,11 +1167,21 @@ function titleFromDasfootballSlug(slug) {
       .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
       .join(' ');
   if (parts.length === 2 && parts[0] && parts[1]) return `${cap(parts[0])} vs ${cap(parts[1])}`;
-  return cap(String(slug || '').replace(/-highlights-\d{4}-\d{2}-\d{2}$/i, ''));
+  return cap(parts.join('-'));
 }
 
 function mediaFileUrl(value) {
   return isDirectMediaUrl(value);
+}
+
+/** Match-page VideoObject contentUrl. Host is Streamable or a direct MP4 bucket. */
+function extractDasfootballContentUrl(html) {
+  const text = unescapeDasfootball(html);
+  for (const match of text.matchAll(/"contentUrl"\s*:\s*"(https?:[^"]+\.(?:mp4|m3u8)(?:\?[^"]*)?)"/gi)) {
+    const file = isDirectMediaUrl(match[1]);
+    if (file) return file;
+  }
+  return '';
 }
 
 function normalizeHighlightTitle(value) {

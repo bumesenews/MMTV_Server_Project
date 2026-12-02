@@ -553,13 +553,14 @@
       "name": "highlight1",
       "enabled": true,
       "type": "highlights",
-      "parser": "dasfootball",
+      "parser": "timesoccer",
       "feed": "highlight1",
       "domains": [
-        "https://dasfootball.com/"
+        "https://timesoccertv.com/"
       ],
       "paths": {
-        "list": "/"
+        "list": "/video/",
+        "page": "/video/page/{page}/"
       },
       "attrs": {
         "href": [
@@ -591,7 +592,10 @@
       "recentDays": 7,
       "retentionDays": 7,
       "maxItems": 8,
-      "notes": "https://dasfootball.com/ homepage. VideoObject JSON-LD includes the Streamable MP4; match day comes from the highlights-YYYY-MM-DD slug."
+      "maxPages": 2,
+      "maxCandidates": 24,
+      "collectTimeoutMs": 150000,
+      "notes": "https://timesoccertv.com/video/ . Keep posts whose article embeds OK.ru or a direct MP4. Blank third-party embeds are skipped."
     },
     {
       "name": "highlight2",

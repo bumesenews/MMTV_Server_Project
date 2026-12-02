@@ -217,6 +217,53 @@ assert('day-month helper', parseDayMonthDate('20', '08', '2026') === '2026-08-20
   assert('player prefers the dasfootball embed', /dasfootball\.com\/embed/.test(embed));
 }
 
+{
+  const tv = new HighlightSource({
+    config: {
+      name: 'highlight1',
+      parser: 'timesoccer',
+      domains: ['https://timesoccertv.com/'],
+      paths: { list: '/video/', page: '/video/page/{page}/' },
+      maxItems: 8,
+      maxPages: 2,
+    },
+  });
+  assert('timesoccer parser', tv.parser === 'timesoccer');
+  assert('timesoccer list', tv.listUrl === 'https://timesoccertv.com/video/');
+  assert('timesoccer page 2', tv.listPageUrl(2) === 'https://timesoccertv.com/video/page/2/');
+  const tvItems = tv.parseHighlights(`
+    <div class="td-module-container">
+      <div class="td-module-thumb"><a href="https://timesoccertv.com/tottenham-hotspur-highlights/">
+        <span class="entry-thumb" style="background-image: url('https://i.okcdn.ru/videoPreview?id=1')"></span>
+      </a></div>
+      <h3 class="entry-title"><a href="https://timesoccertv.com/tottenham-hotspur-highlights/">Sunderland vs Tottenham Full Match &amp; Highlights</a></h3>
+      <time class="entry-date" datetime="2026-11-29T23:59:00+00:00">Nov 29, 2026</time>
+    </div>
+    <div class="td-module-container">
+      <h3><a href="https://timesoccertv.com/video/">Video</a></h3>
+    </div>
+  `);
+  assert('timesoccer one match card', tvItems.length === 1);
+  assert('timesoccer title', tvItems[0].title === 'Sunderland vs Tottenham Full Match & Highlights');
+  assert('timesoccer date', tvItems[0].matchDate === '2026-11-29');
+  assert('timesoccer thumb', /okcdn\.ru/.test(tvItems[0].img));
+  const okEmbed = tv.extractTimesoccerEmbed(
+    '<div class="tdb-block-inner"><iframe src="//ok.ru/videoembed/17420364810907?nochat=1"></iframe></div>',
+    'https://timesoccertv.com/tottenham-hotspur-highlights/'
+  );
+  assert('timesoccer ok.ru embed', okEmbed === 'https://ok.ru/videoembed/17420364810907?nochat=1');
+  const blank = tv.extractTimesoccerEmbed(
+    '<div class="tdb-block-inner"><iframe src="https://bysefujedu.com/e/56x74ydxod2r"></iframe></div>',
+    'https://timesoccertv.com/arsenal-highlights/'
+  );
+  assert('timesoccer skips blank embed', blank == null);
+  const mp4 = tv.extractTimesoccerEmbed(
+    '<iframe src="https://s3.us-east-1.wasabisys.com/media.sportits.com/guests/file_1.mp4"></iframe>',
+    'https://timesoccertv.com/ipswich/'
+  );
+  assert('timesoccer direct mp4', /file_1\.mp4$/.test(mp4 || ''));
+}
+
 if (process.exitCode) {
   console.error('highlight parse tests failed');
   process.exit(1);
