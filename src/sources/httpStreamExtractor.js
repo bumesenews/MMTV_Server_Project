@@ -1,3 +1,4 @@
+const dns = require('dns');
 const http = require('http');
 const https = require('https');
 const axios = require('axios');
@@ -38,18 +39,50 @@ const AXIOS_TIMEOUT_MS = Number(process.env.HTTP_STREAM_TIMEOUT_MS || 25000);
 const HTML_FETCH_RETRIES = Math.max(1, Number(process.env.HTTP_HTML_RETRIES || 5));
 const MAX_HTML_CHARS = Math.max(200000, Number(process.env.HTTP_HTML_MAX_CHARS || 1200000));
 
-// Dead keep-alive + broken IPv6 on EC2 → "socket hang up". Prefer IPv4, no reuse.
+// Dead keep-alive on EC2 → "socket hang up". Do not set family:4.
+// On Windows that flag picks a different Cloudflare address than the default
+// lookup, and that address never connects, so highlight pages time out.
 function createScraperAgents() {
   const opts = {
     keepAlive: false,
     maxSockets: 8,
     timeout: AXIOS_TIMEOUT_MS,
-    family: 4,
   };
   return {
     httpAgent: new http.Agent(opts),
     httpsAgent: new https.Agent(opts),
   };
+}
+
+/**
+ * IPv4 only, in normal DNS order, with every A record available.
+ * family:4 on the request itself changes which address Node returns and can
+ * stick the highlight fetch to an unreachable Cloudflare IP.
+ */
+function lookupPreferIpv4(hostname, options, callback) {
+  dns.lookup(hostname, { all: true }, (err, addresses) => {
+    if (err) {
+      callback(err);
+      return;
+    }
+    const rows = Array.isArray(addresses) ? addresses : [];
+    const v4 = rows.filter((row) => row.family === 4);
+    const chosen = v4.length ? v4 : rows;
+    if (!chosen.length) {
+      const error = new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+      error.code = 'ENOTFOUND';
+      callback(error);
+      return;
+    }
+    if (options && options.all) {
+      callback(
+        null,
+        chosen.map((row) => ({ address: row.address, family: row.family }))
+      );
+      return;
+    }
+    callback(null, chosen[0].address, chosen[0].family);
+  });
 }
 
 const { httpAgent: scraperHttpAgent, httpsAgent: scraperHttpsAgent } = createScraperAgents();
@@ -110,7 +143,7 @@ async function axiosGetPage(url, { referer, timeout = AXIOS_TIMEOUT_MS, retries 
       const res = await axios.get(url, {
         timeout,
         maxRedirects: 5,
-        family: 4,
+        lookup: lookupPreferIpv4,
         responseType: 'text',
         validateStatus: (s) => s >= 200 && s < 400,
         httpAgent: scraperHttpAgent,
@@ -1073,6 +1106,7 @@ function streamsFromCapture(page, sourceName, config, matchPageUrl) {
 module.exports = {
   axiosGetHtml,
   axiosGetPage,
+  lookupPreferIpv4,
   isJsShellHtml,
   isTransientHttpError,
   isRetryableHttpError,

@@ -1,8 +1,93 @@
+const http = require('http');
+const https = require('https');
 const axios = require('axios');
 const { logger, logEvent, events } = require('../utils/logger');
 const { githubHeaders } = require('./configLoader');
 const { getGithubMonitor } = require('../monitor/github.monitor');
 const { hasDataChanged, hashPayload } = require('../utils/compare');
+
+const GITHUB_TIMEOUT_MS = Number(process.env.GITHUB_HTTP_TIMEOUT_MS || 30000);
+const GITHUB_RETRIES = Math.max(1, Number(process.env.GITHUB_HTTP_RETRIES || 4));
+
+// Dead keep-alive + broken IPv6 on EC2 drops api.github.com with "socket hang up".
+function createGithubAgents() {
+  const opts = {
+    keepAlive: false,
+    maxSockets: 4,
+    timeout: GITHUB_TIMEOUT_MS,
+    family: 4,
+  };
+  return {
+    httpAgent: new http.Agent(opts),
+    httpsAgent: new https.Agent(opts),
+  };
+}
+
+const { httpAgent: githubHttpAgent, httpsAgent: githubHttpsAgent } = createGithubAgents();
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientGithubError(err) {
+  const status = Number(err?.response?.status || err?.status || 0);
+  if (status === 408 || status === 502 || status === 503 || status === 504) return true;
+  if (status >= 400 && status < 500) return false;
+  const code = String(err?.code || err?.cause?.code || err?.cause?.cause?.code || '');
+  const msg = String(err?.message || err?.cause?.message || '');
+  return /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EPIPE|ECONNABORTED|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|socket hang up|socket closed|network socket disconnected|aborted|timeout/i.test(
+    `${code} ${msg}`
+  );
+}
+
+/**
+ * Retry a GitHub call after a dropped socket or a GitHub 502/503/504.
+ * `fn` must throw (or reject) for a retryable failure.
+ */
+async function withTransientRetries(fn, { retries = GITHUB_RETRIES, sleepFn = sleep, label = 'GitHub API' } = {}) {
+  const maxTries = Math.max(1, Number(retries) || 1);
+  let lastErr;
+  for (let attempt = 1; attempt <= maxTries; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientGithubError(err) || attempt >= maxTries) throw err;
+      logger.warn('GitHub API retry after transient error', {
+        label,
+        attempt,
+        error: err.message,
+        code: err.code || err.cause?.code || null,
+        status: err.response?.status || err.status || null,
+      });
+      await sleepFn(700 * attempt);
+    }
+  }
+  throw lastErr;
+}
+
+async function githubRequest(config, opts = {}) {
+  return withTransientRetries(async () => {
+    const res = await axios({
+      timeout: GITHUB_TIMEOUT_MS,
+      family: 4,
+      httpAgent: githubHttpAgent,
+      httpsAgent: githubHttpsAgent,
+      ...config,
+      headers: {
+        Connection: 'close',
+        ...(config.headers || {}),
+      },
+    });
+    if (res && [408, 502, 503, 504].includes(Number(res.status))) {
+      const err = new Error(res.data?.message || `GitHub HTTP ${res.status}`);
+      err.status = res.status;
+      err.response = res;
+      throw err;
+    }
+    return res;
+  }, { ...opts, label: config.url || opts.label });
+}
 
 /**
  * Upload Flutter JSON to GitHub ONLY when data changes.
@@ -41,6 +126,19 @@ class GitHubService {
     return Boolean(this.token && this.owner && this.repo);
   }
 
+  request(config, opts) {
+    return githubRequest(
+      {
+        ...config,
+        headers: {
+          ...githubHeaders(this.token),
+          ...(config.headers || {}),
+        },
+      },
+      opts
+    );
+  }
+
   apiUrl(path) {
     return `https://api.github.com/repos/${this.owner}/${this.repo}/contents/${path}`;
   }
@@ -70,8 +168,9 @@ class GitHubService {
   }
 
   async getHeadSha() {
-    const { data } = await axios.get(this.gitUrl(`git/ref/heads/${this.branch}`), {
-      headers: githubHeaders(this.token),
+    const { data } = await this.request({
+      method: 'get',
+      url: this.gitUrl(`git/ref/heads/${this.branch}`),
       timeout: 20000,
     });
     return data.object.sha;
@@ -79,19 +178,22 @@ class GitHubService {
 
   async getFileViaGitTree(path) {
     const head = await this.getHeadSha();
-    const { data: commit } = await axios.get(this.gitUrl(`git/commits/${head}`), {
-      headers: githubHeaders(this.token),
+    const { data: commit } = await this.request({
+      method: 'get',
+      url: this.gitUrl(`git/commits/${head}`),
       timeout: 20000,
     });
-    const { data: tree } = await axios.get(this.gitUrl(`git/trees/${commit.tree.sha}`), {
-      headers: githubHeaders(this.token),
+    const { data: tree } = await this.request({
+      method: 'get',
+      url: this.gitUrl(`git/trees/${commit.tree.sha}`),
       params: { recursive: '1' },
       timeout: 30000,
     });
     const entry = (tree.tree || []).find((item) => item.path === path && item.type === 'blob');
     if (!entry?.sha) return { sha: null, content: null, size: 0 };
-    const { data: blob } = await axios.get(this.gitUrl(`git/blobs/${entry.sha}`), {
-      headers: githubHeaders(this.token),
+    const { data: blob } = await this.request({
+      method: 'get',
+      url: this.gitUrl(`git/blobs/${entry.sha}`),
       timeout: 30000,
     });
     return {
@@ -103,8 +205,9 @@ class GitHubService {
 
   async getFileSha(path = this.dataPath) {
     try {
-      const { data } = await axios.get(this.apiUrl(path), {
-        headers: githubHeaders(this.token),
+      const { data } = await this.request({
+        method: 'get',
+        url: this.apiUrl(path),
         params: { ref: this.branch },
         timeout: 20000,
       });
@@ -143,40 +246,45 @@ class GitHubService {
 
   async putViaGitData(filePath, json, message) {
     const head = await this.getHeadSha();
-    const { data: commit } = await axios.get(this.gitUrl(`git/commits/${head}`), {
-      headers: githubHeaders(this.token),
+    const { data: commit } = await this.request({
+      method: 'get',
+      url: this.gitUrl(`git/commits/${head}`),
       timeout: 20000,
     });
-    const { data: blob } = await axios.post(
-      this.gitUrl('git/blobs'),
-      {
+    const { data: blob } = await this.request({
+      method: 'post',
+      url: this.gitUrl('git/blobs'),
+      data: {
         content: Buffer.from(json, 'utf8').toString('base64'),
         encoding: 'base64',
       },
-      { headers: githubHeaders(this.token), timeout: 60000 }
-    );
-    const { data: tree } = await axios.post(
-      this.gitUrl('git/trees'),
-      {
+      timeout: 60000,
+    });
+    const { data: tree } = await this.request({
+      method: 'post',
+      url: this.gitUrl('git/trees'),
+      data: {
         base_tree: commit.tree.sha,
         tree: [{ path: filePath, mode: '100644', type: 'blob', sha: blob.sha }],
       },
-      { headers: githubHeaders(this.token), timeout: 30000 }
-    );
-    const { data: nextCommit } = await axios.post(
-      this.gitUrl('git/commits'),
-      {
+      timeout: 30000,
+    });
+    const { data: nextCommit } = await this.request({
+      method: 'post',
+      url: this.gitUrl('git/commits'),
+      data: {
         message,
         tree: tree.sha,
         parents: [head],
       },
-      { headers: githubHeaders(this.token), timeout: 30000 }
-    );
-    await axios.patch(
-      this.gitUrl(`git/refs/heads/${this.branch}`),
-      { sha: nextCommit.sha, force: false },
-      { headers: githubHeaders(this.token), timeout: 20000 }
-    );
+      timeout: 30000,
+    });
+    await this.request({
+      method: 'patch',
+      url: this.gitUrl(`git/refs/heads/${this.branch}`),
+      data: { sha: nextCommit.sha, force: false },
+      timeout: 20000,
+    });
     return nextCommit.sha;
   }
 
@@ -299,11 +407,55 @@ class GitHubService {
       ...(remote.sha ? { sha: remote.sha } : {}),
     };
 
-    const { data, status: httpStatus } = await axios.put(this.apiUrl(filePath), body, {
-      headers: githubHeaders(this.token),
+    const { data, status: httpStatus } = await this.request({
+      method: 'put',
+      url: this.apiUrl(filePath),
+      data: body,
       timeout: 30000,
       validateStatus: () => true,
     });
+
+    if (httpStatus === 409) {
+      const again = await this.getFileSha(filePath);
+      if (again.content != null && !this.payloadChanged(again.content, payload)) {
+        logEvent(events.GITHUB_UPLOAD, 'GitHub JSON already on remote after lost response', {
+          path: filePath,
+          feed: feedKey,
+        });
+        return {
+          uploaded: true,
+          reason: 'changed',
+          path: filePath,
+          feed: feedKey,
+          commit: null,
+          htmlUrl: null,
+        };
+      }
+      if (again.sha && again.sha !== remote.sha) {
+        const retry = await this.request({
+          method: 'put',
+          url: this.apiUrl(filePath),
+          data: { ...body, sha: again.sha },
+          timeout: 30000,
+          validateStatus: () => true,
+        });
+        if (retry.status < 400 && retry.data?.commit) {
+          logEvent(events.GITHUB_UPLOAD, 'GitHub JSON uploaded', {
+            path: filePath,
+            feed: feedKey,
+            commit: retry.data.commit.sha,
+          });
+          return {
+            uploaded: true,
+            reason: 'changed',
+            path: filePath,
+            feed: feedKey,
+            commit: retry.data.commit.sha || null,
+            htmlUrl: retry.data.content?.html_url || null,
+          };
+        }
+      }
+    }
 
     if (this.isTooLargeGithubError(data) || httpStatus === 413) {
       const commit = await this.putViaGitData(filePath, json, message);
@@ -437,4 +589,8 @@ class GitHubService {
   }
 }
 
-module.exports = { GitHubService };
+module.exports = {
+  GitHubService,
+  isTransientGithubError,
+  withTransientRetries,
+};

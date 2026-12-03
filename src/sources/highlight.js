@@ -862,14 +862,19 @@ class HighlightSource {
     if (extractM3u8) {
       let enriched = 0;
       let skipped = 0;
+      let playable = 0;
+      const stopAtPlayable =
+        (this.parser === 'timesoccer' || this.parser === 'dasfootball') && this.maxItems > 0;
       for (let i = 0; i < highlights.length; i += 1) {
         const key = String(highlights[i].id || '');
         if (key && skipIds.has(key)) {
           skipped += 1;
+          playable += 1;
           logger.debug('Highlight enrich skipped — m3u8 already cached', {
             id: key,
             title: highlights[i].title,
           });
+          if (stopAtPlayable && playable >= this.maxItems) break;
           continue;
         }
         try {
@@ -886,6 +891,10 @@ class HighlightSource {
             m3u8: null,
             error: err.message,
           };
+        }
+        if (stopAtPlayable && isDirectMediaUrl(highlights[i].m3u8)) {
+          playable += 1;
+          if (playable >= this.maxItems) break;
         }
       }
       logger.info('Highlight enrich pass', {
