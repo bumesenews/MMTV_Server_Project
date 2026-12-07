@@ -60,8 +60,11 @@ class FotMobSource {
         validateStatus: (s) => s < 500,
       });
     let res = await once(false);
-    if (res.status === 401 || res.status === 403) {
-      const decision = noteMasRejection(res.headers?.['x-mas-rejected'], res.headers?.date);
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      const decision =
+        res.status === 404
+          ? { retry: true, refresh: true }
+          : noteMasRejection(res.headers?.['x-mas-rejected'], res.headers?.date);
       if (decision.retry) res = await once(decision.refresh);
     }
     return res;
@@ -70,10 +73,14 @@ class FotMobSource {
   async fetchMatchesForDate(dateKey) {
     // FotMob current endpoint: /api/data/matches (legacy /api/matches returns 404)
     const candidates = [
-      this.config.api?.matches,
-      `${this.domains[0]}/api/data/matches`,
-      `${this.domains[0]}/api/matches`,
-    ].filter(Boolean);
+      ...new Set(
+        [
+          this.config.api?.matches,
+          `${this.domains[0]}/api/data/matches`,
+          `${this.domains[0]}/api/matches`,
+        ].filter(Boolean)
+      ),
+    ];
 
     let lastError;
     for (const apiBase of candidates) {
