@@ -165,6 +165,67 @@ function buildH2hFromMatchDetails(details, currentHomeId, currentAwayId, limit =
 }
 
 /**
+ * ESPN summary `seasonseries` head-to-head block → the same delivery shape as FotMob.
+ */
+function buildH2hFromEspnSummary(data, currentHomeId, currentAwayId, competitionFallback = '', limit = H2H_MATCH_LIMIT) {
+  const seriesList = Array.isArray(data?.seasonseries) ? data.seasonseries : [];
+  const series = seriesList.find(
+    (row) =>
+      row?.type === 'head-to-head' ||
+      /head-to-head/i.test(String(row?.seriesLabel || row?.title || ''))
+  );
+  if (!series || !Array.isArray(series.events)) return emptyH2h();
+
+  const normalized = [];
+  for (const event of series.events) {
+    const state = String(event?.statusType?.state || event?.status || '').toLowerCase();
+    const completed = event?.statusType?.completed === true || state === 'post';
+    if (!completed) continue;
+    const teams = event.competitors || [];
+    const home = teams.find((team) => team.homeAway === 'home');
+    const away = teams.find((team) => team.homeAway === 'away');
+    if (!home || !away) continue;
+    const homeScore = Number(home.score);
+    const awayScore = Number(away.score);
+    const homeTeamId = Number(home.team?.id);
+    const awayTeamId = Number(away.team?.id);
+    const date = formatH2hDate(event.date);
+    const homeTeam = String(home.team?.displayName || home.team?.name || '').trim();
+    const awayTeam = String(away.team?.displayName || away.team?.name || '').trim();
+    if (
+      !date ||
+      !homeTeam ||
+      !awayTeam ||
+      !Number.isFinite(homeScore) ||
+      !Number.isFinite(awayScore) ||
+      !Number.isFinite(homeTeamId) ||
+      !Number.isFinite(awayTeamId)
+    ) {
+      continue;
+    }
+    normalized.push({
+      date,
+      homeTeam,
+      awayTeam,
+      homeTeamId,
+      awayTeamId,
+      homeScore,
+      awayScore,
+      competition: String(
+        event.competitionName || series.title || competitionFallback || 'Head-to-Head'
+      ).trim(),
+    });
+  }
+
+  normalized.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const matches = normalized.slice(0, Math.max(0, Number(limit) || H2H_MATCH_LIMIT));
+  return {
+    summary: summarizeH2h(matches, currentHomeId, currentAwayId),
+    matches,
+  };
+}
+
+/**
  * Recompute summary for a cached H2H match list under a new home/away orientation.
  */
 function reorientH2h(base, currentHomeId, currentAwayId) {
@@ -184,5 +245,6 @@ module.exports = {
   normalizeH2hMatch,
   summarizeH2h,
   buildH2hFromMatchDetails,
+  buildH2hFromEspnSummary,
   reorientH2h,
 };

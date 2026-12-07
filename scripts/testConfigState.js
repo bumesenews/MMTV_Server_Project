@@ -805,6 +805,30 @@ async function run() {
     const listed = listServerAlerts(10, alertDir);
     assert('server alert is stored for the admin panel', saved && saved.title === '⚠️ High Memory Usage');
     assert('same memory alert is not stored twice inside the cooldown', duplicate == null && listed.length === 1);
+
+    const { decideHighMemory } = require('../src/monitor/system.monitor');
+    const duringSearch = decideHighMemory({ systemPct: 86, browserActive: true, idleStreak: 2 });
+    assert(
+      '86% during stream search is not a high-memory alert',
+      duringSearch.alert === false && duringSearch.reason === 'stream_search'
+    );
+    const oneIdle = decideHighMemory({ systemPct: 86, browserActive: false, idleStreak: 0 });
+    const twoIdle = decideHighMemory({
+      systemPct: 86,
+      browserActive: false,
+      idleStreak: oneIdle.idleStreak,
+    });
+    assert('one idle sample at 86% waits for a sustained reading', oneIdle.alert === false && twoIdle.alert === false);
+    const sustained = decideHighMemory({
+      systemPct: 88,
+      browserActive: false,
+      idleStreak: twoIdle.idleStreak,
+    });
+    assert('86% that stays high after Chromium closes does alert', sustained.alert === true && sustained.reason === 'sustained');
+    const critical = decideHighMemory({ systemPct: 96, browserActive: true });
+    assert('95% still alerts while a search is running', critical.alert === true && critical.reason === 'critical');
+    const calm = decideHighMemory({ systemPct: 40, browserActive: false, idleStreak: 2 });
+    assert('memory under the limit clears the idle streak', calm.alert === false && calm.idleStreak === 0);
   }
 
   console.log('\n=== FotMob league icons ===');
@@ -1099,6 +1123,134 @@ async function run() {
         keepIds.includes('dinamo_zagreb_viking_20260819') &&
         keepIds.includes('fc_heidenheim_bayern_munich_20260818'),
       JSON.stringify(keepIds)
+    );
+  }
+
+  console.log('\n=== ESPN fallback parser ===');
+  {
+    const { Normalizer } = require('../src/utils/normalize');
+    const { fixturesFromScoreboard } = require('../src/sources/espn');
+    const leagues = require('../config/leagues.json').allowedLeagues;
+    const normalizer = new Normalizer({ leagues, teams: [] });
+    const kickoff = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+    const rows = fixturesFromScoreboard(
+      {
+        events: [
+          {
+            id: '1',
+            date: kickoff,
+            competitions: [
+              {
+                status: { type: { state: 'pre', name: 'STATUS_SCHEDULED', completed: false } },
+                competitors: [
+                  {
+                    homeAway: 'home',
+                    team: { displayName: 'Fiorentina', logo: 'https://a.espncdn.com/h.png' },
+                  },
+                  {
+                    homeAway: 'away',
+                    team: { displayName: 'Cagliari', logo: 'https://a.espncdn.com/a.png' },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { league: 'Italian Serie A', country: 'Italy' },
+      normalizer
+    );
+    assert(
+      'ESPN Serie A row is kept',
+      rows.length === 1 && rows[0].league === 'Serie A' && rows[0].source === 'espn'
+    );
+    assert('ESPN uses its own team logos', String(rows[0]?.homeLogo || '').includes('espncdn'));
+    const dropped = fixturesFromScoreboard(
+      {
+        events: [
+          {
+            date: kickoff,
+            competitions: [
+              {
+                competitors: [
+                  { homeAway: 'home', team: { displayName: 'Blooming' } },
+                  { homeAway: 'away', team: { displayName: 'Real Potosi' } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { league: 'Bolivian Liga', country: 'Bolivia' },
+      normalizer
+    );
+    assert('ESPN drops leagues outside the allow-list', dropped.length === 0);
+
+    const {
+      normalizeFixtureSource,
+      resolveEspnSettings,
+      buildScoreboardUrl,
+      DEFAULT_SCOREBOARD_URL,
+    } = require('../src/sources/espn');
+    assert('fixture source accepts fotmob and espn', normalizeFixtureSource('ESPN') === 'espn' && normalizeFixtureSource('fotmob') === 'fotmob');
+    assert('unknown fixture source stays on FotMob-then-ESPN', normalizeFixtureSource('sofa') === 'auto');
+    const custom = resolveEspnSettings({
+      api: { scoreboard: 'https://example.test/{league}?d={date}' },
+      leagues: [{ slug: 'ita.1', league: 'Italian Serie A', country: 'Italy' }],
+    });
+    assert(
+      'ESPN settings use the remote scoreboard and league list',
+      custom.scoreboardUrl === 'https://example.test/{league}?d={date}' &&
+        custom.leagues.length === 1 &&
+        custom.leagues[0].slug === 'ita.1'
+    );
+    assert(
+      'a missing ESPN league list keeps the built-in leagues',
+      resolveEspnSettings({}).leagues.length > 1 &&
+        resolveEspnSettings({}).scoreboardUrl === DEFAULT_SCOREBOARD_URL
+    );
+    assert(
+      'scoreboard URL fills league and date',
+      buildScoreboardUrl(DEFAULT_SCOREBOARD_URL, 'esp.1', '20261207') ===
+        'https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard?dates=20261207'
+    );
+    const { buildH2hFromEspnSummary } = require('../src/utils/fotmobH2h');
+    const { buildSummaryUrl } = require('../src/sources/espn');
+    const h2h = buildH2hFromEspnSummary(
+      {
+        seasonseries: [
+          {
+            type: 'head-to-head',
+            title: 'Sevilla vs. Málaga',
+            events: [
+              {
+                date: '2018-02-28T18:30:00Z',
+                status: 'post',
+                statusType: { state: 'post', completed: true },
+                competitors: [
+                  { homeAway: 'home', score: '0', team: { id: '99', displayName: 'Málaga' } },
+                  { homeAway: 'away', score: '1', team: { id: '243', displayName: 'Sevilla' } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      '243',
+      '99',
+      'La Liga'
+    );
+    assert(
+      'ESPN head-to-head counts the current home win',
+      h2h.matches.length === 1 &&
+        h2h.summary.homeWins === 1 &&
+        h2h.summary.awayWins === 0 &&
+        h2h.matches[0].homeTeam === 'Málaga'
+    );
+    assert(
+      'ESPN summary URL follows the scoreboard host',
+      buildSummaryUrl(DEFAULT_SCOREBOARD_URL, 'esp.1', '401882778') ===
+        'https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/summary?event=401882778'
     );
   }
 }

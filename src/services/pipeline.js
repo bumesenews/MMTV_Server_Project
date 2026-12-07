@@ -11,7 +11,7 @@ const {
 } = require('../utils/morningRetry');
 const { PuppeteerManager } = require('../browser/puppeteerManager');
 const { ConfigLoader } = require('./configLoader');
-const { FixtureService } = require('./fixtureService');
+const { FixtureService, normalizeFixtureSource } = require('./fixtureService');
 const { StreamEngine } = require('./streamEngine');
 const { CacheService } = require('./cacheService');
 const { GitHubService } = require('./githubService');
@@ -115,8 +115,8 @@ class Pipeline {
     this.lastDiscoverySummary = null;
     this.lastExtractAt = null;
     this.lastExtractSummary = null;
-    /** FotMob fixtures for today+tomorrow. Short TTL so evening runs still pick up tomorrow. */
-    this.fixtureCache = { dayKey: null, fixtures: [], fetchedAt: 0 };
+    /** Today+tomorrow fixtures. Short TTL so evening runs still pick up tomorrow. */
+    this.fixtureCache = { dayKey: null, cacheKey: null, fixtures: [], fetchedAt: 0 };
   }
 
   attachAdmin(admin) {
@@ -637,22 +637,26 @@ class Pipeline {
         .join('|');
       if (this._leaguesFingerprint !== leaguesFingerprint) {
         // Allow-list / aliases changed — drop once-per-day fixture cache so labels re-map.
-        this.fixtureCache = { dayKey: null, fixtures: [], fetchedAt: 0 };
+        this.fixtureCache = { dayKey: null, cacheKey: null, fixtures: [], fetchedAt: 0 };
         this._leaguesFingerprint = leaguesFingerprint;
         logger.info('League config changed — cleared FotMob fixture cache');
       }
 
-      const fotmobConfig = this.configLoader.getSourceConfig(config.sources, 'fotmob') || {
+      const sourcesDoc = config.sources || {};
+      const fixtureSource = normalizeFixtureSource(sourcesDoc.fixtureSource);
+      const fotmobConfig = this.configLoader.getSourceConfig(sourcesDoc, 'fotmob') || {
         name: 'fotmob',
         domains: ['https://www.fotmob.com'],
         api: { matches: 'https://www.fotmob.com/api/data/matches' },
       };
+      const espnConfig = this.configLoader.getSourceConfig(sourcesDoc, 'espn') || {};
 
       let fixtures;
       try {
-        fixtures = await this._collectFixturesTodayTomorrow(fotmobConfig, {
-          force: forceStreamCheck,
-        });
+        fixtures = await this._collectFixturesTodayTomorrow(
+          { fotmobConfig, espnConfig, fixtureSource },
+          { force: forceStreamCheck }
+        );
         if (this.admin?.leagues) {
           fixtures = this.admin.leagues.filterMatches(fixtures);
         }
@@ -672,13 +676,19 @@ class Pipeline {
         logEvent(events.SCRAPER_ERROR, 'Fixture collection failed — keep previous data', {
           error: err.message,
         });
+        const failedSource = fixtureSource === 'espn' ? 'espn' : 'fotmob';
         const scraperMonitor = this.monitoring?.scraperMonitor || getScraperMonitor();
         if (isTimeoutError(err)) {
           await scraperMonitor
-            .notifyTimeout(fotmobConfig.domains?.[0] || 'fotmob', err)
+            .notifyTimeout(
+              failedSource === 'espn'
+                ? espnConfig.api?.scoreboard || 'espn'
+                : fotmobConfig.domains?.[0] || 'fotmob',
+              err
+            )
             .catch(() => {});
         } else {
-          await scraperMonitor.notifySourceFailed('fotmob', err).catch(() => {});
+          await scraperMonitor.notifySourceFailed(failedSource, err).catch(() => {});
         }
         if (this.admin?.logService) {
           this.admin.logService.add({
@@ -944,11 +954,20 @@ class Pipeline {
   }
 
   /**
-   * FotMob today + tomorrow (Asia/Yangon). Cached briefly so cron ticks
-   * still refresh evening/tomorrow fixtures instead of freezing a morning list.
+   * Today + tomorrow fixtures (Asia/Yangon) from the source selected in sources.json.
+   * Cached briefly so cron ticks still refresh evening fixtures.
    */
-  async _collectFixturesTodayTomorrow(fotmobConfig, { force = false } = {}) {
+  async _collectFixturesTodayTomorrow(
+    { fotmobConfig, espnConfig, fixtureSource },
+    { force = false } = {}
+  ) {
     const dayKey = todayYangon().toFormat('yyyy-MM-dd');
+    const cacheKey = [
+      fixtureSource,
+      fotmobConfig?.api?.matches || '',
+      espnConfig?.api?.scoreboard || '',
+      (espnConfig?.leagues || []).map((league) => league.slug).join(','),
+    ].join('|');
     const ttlMs = Math.max(
       0,
       Number(this.env.FOTMOB_FIXTURE_CACHE_MS || 5 * 60 * 1000)
@@ -958,12 +977,14 @@ class Pipeline {
       !force &&
       ttlMs > 0 &&
       this.fixtureCache.dayKey === dayKey &&
+      this.fixtureCache.cacheKey === cacheKey &&
       Array.isArray(this.fixtureCache.fixtures) &&
       this.fixtureCache.fixtures.length &&
       cacheAge < ttlMs
     ) {
-      logger.info('Using cached FotMob fixtures', {
+      logger.info('Using cached fixtures', {
         dayKey,
+        fixtureSource,
         count: this.fixtureCache.fixtures.length,
         ageSec: Math.round(cacheAge / 1000),
       });
@@ -978,6 +999,8 @@ class Pipeline {
 
     const fixtureService = new FixtureService({
       config: fotmobConfig,
+      espnConfig,
+      fixtureSource,
       normalizer: this.normalizer,
     });
     const fixtures = await fixtureService.collect();
@@ -985,6 +1008,7 @@ class Pipeline {
 
     this.fixtureCache = {
       dayKey,
+      cacheKey,
       fetchedAt: Date.now(),
       fixtures: todayTomorrow.map((f) => ({
         ...f,
@@ -993,8 +1017,9 @@ class Pipeline {
       })),
     };
 
-    logger.info('FotMob fixtures scraped (today + tomorrow)', {
+    logger.info('Fixtures scraped (today + tomorrow)', {
       dayKey,
+      fixtureSource,
       count: this.fixtureCache.fixtures.length,
     });
 

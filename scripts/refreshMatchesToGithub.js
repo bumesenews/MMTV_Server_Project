@@ -34,9 +34,12 @@ async function main() {
       domains: ['https://www.fotmob.com'],
       api: { matches: 'https://www.fotmob.com/api/data/matches' },
     };
+  const espnCfg = loader.getSourceConfig(config.sources, 'espn') || {};
 
   const fixtures = await new FixtureService({
     config: fotmobCfg,
+    espnConfig: espnCfg,
+    fixtureSource: config.sources?.fixtureSource,
     normalizer,
   }).collect();
   const todayTomorrow = (fixtures || []).filter((f) => isTodayOrTomorrow(f.kickoff));

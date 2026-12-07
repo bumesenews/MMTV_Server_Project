@@ -17,7 +17,18 @@ function startMonitoring({ pipeline, env = process.env } = {}) {
   const telegram = getTelegramService(env);
   const scraperMonitor = getScraperMonitor({ telegram, env });
   const githubMonitor = getGithubMonitor({ telegram, env });
-  const systemMonitor = new SystemMonitor({ telegram, env });
+  const systemMonitor = new SystemMonitor({
+    telegram,
+    env,
+    isBrowserActive: () =>
+      Boolean(
+        pipeline?.running ||
+          pipeline?.highlightRunning ||
+          pipeline?.tipsRunning ||
+          pipeline?.playbackRunning ||
+          pipeline?.browser?.isConnected?.()
+      ),
+  });
   const pm2Monitor = new Pm2Monitor({ telegram, env });
   const domainMonitor = new DomainMonitor({ pipeline, telegram, env });
 
