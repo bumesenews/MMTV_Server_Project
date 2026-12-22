@@ -688,10 +688,10 @@
       "enabled": true,
       "type": "results",
       "domains": [
-        "https://socolivezu.tv/kqbd/"
+        "https://socolivezcq.tv/kqbd/"
       ],
       "paths": {
-        "page": "https://socolivezu.tv/kqbd/",
+        "page": "https://socolivezcq.tv/kqbd/",
         "api": "https://fb-api.apiscoreflow.com/football/match/recent/"
       },
       "selectors": {

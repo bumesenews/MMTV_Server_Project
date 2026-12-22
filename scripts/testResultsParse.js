@@ -61,6 +61,13 @@ assert(
     custom.attrs.src.join(',') === 'data-src,src' &&
     custom.logoTemplate === 'https://cdn.example/team/{id}.png'
 );
+const reused = resolveResultsSource(custom);
+assert(
+  'resolved results source keeps its page on the next fetch',
+  reused.page === 'https://scores.example/kqbd/' &&
+    reused.api === 'https://api.example/football/match/recent/' &&
+    reused.logoTemplate === 'https://cdn.example/team/{id}.png'
+);
 
 const normalizer = new Normalizer({
   teams: [{ standardName: 'Manchester City', aliases: ['Man City'] }],

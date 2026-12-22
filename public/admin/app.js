@@ -1471,7 +1471,7 @@
   ];
 
   function resultsSourceForm(source) {
-    const page = source?.paths?.page || (source?.domains || [])[0] || 'https://socolivezu.tv/kqbd/';
+    const page = source?.paths?.page || (source?.domains || [])[0] || 'https://socolivezcq.tv/kqbd/';
     const apiUrl = source?.paths?.api || 'https://fb-api.apiscoreflow.com/football/match/recent/';
     const card = (source?.selectors?.card || ['.as-match']).join(', ');
     const href = (source?.attrs?.href || ['href', 'data-href']).join(', ');

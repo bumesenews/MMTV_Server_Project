@@ -2,9 +2,11 @@ const axios = require('axios');
 const { DateTime } = require('luxon');
 const { ZONE, nowYangon } = require('../../utils/time');
 
-const SOURCE_PAGE = 'https://socolivezu.tv/kqbd/';
+const SOURCE_PAGE = 'https://socolivezcq.tv/kqbd/';
 const API_ROOT = 'https://fb-api.apiscoreflow.com/football/match/recent/';
 const TEAM_LOGO_ROOT = 'https://imgts.sportpulseapiz.com/football/team/';
+const LIVE_PAGE_TTL_MS = 10 * 60 * 1000;
+const livePageCache = { from: null, to: null, at: 0 };
 
 const STATUS_LABEL = {
   2: '1H',
@@ -38,10 +40,16 @@ function listSetting(value, fallback) {
 
 function resolveResultsSource(config = null) {
   const cfg = config && typeof config === 'object' ? config : {};
-  const page = String(cfg.paths?.page || (cfg.domains || [])[0] || SOURCE_PAGE).trim() || SOURCE_PAGE;
-  let api = String(cfg.paths?.api || API_ROOT).trim() || API_ROOT;
+  // Pipeline passes the already-resolved { page, api } object back into fetch.
+  // Keep that page. Falling through to SOURCE_PAGE sent the old host as Referer
+  // and the score API answered 403.
+  const page =
+    String(cfg.paths?.page || cfg.page || (cfg.domains || [])[0] || SOURCE_PAGE).trim() || SOURCE_PAGE;
+  let api = String(cfg.paths?.api || cfg.api || API_ROOT).trim() || API_ROOT;
   if (!api.endsWith('/')) api = `${api}/`;
-  const logoTemplate = String(cfg.logoUrl || `${TEAM_LOGO_ROOT}{id}/image/small`).trim();
+  const logoTemplate = String(
+    cfg.logoUrl || cfg.logoTemplate || `${TEAM_LOGO_ROOT}{id}/image/small`
+  ).trim();
   return {
     page,
     api,
@@ -112,18 +120,92 @@ function resultDates(now = null) {
   return [today.toISODate(), today.minus({ days: 1 }).toISODate()];
 }
 
-async function fetchRecentResults(date, env = process.env, sourceConfig = null) {
-  const source = resolveResultsSource(sourceConfig);
-  const response = await axios.get(`${source.api}${date}`, {
+function resultsUserAgent(env = process.env) {
+  return (
+    env.USER_AGENT ||
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+  );
+}
+
+function responseFinalUrl(res, fallback) {
+  const raw =
+    res?.request?.res?.responseUrl ||
+    res?.request?.responseURL ||
+    res?.request?._redirectable?._currentUrl ||
+    '';
+  const value = String(raw || '').trim();
+  if (!value) return fallback;
+  try {
+    return new URL(value).href;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Socolive rotates the public host. The score API accepts the live /kqbd/
+ * address as Referer and rejects a retired host with 403.
+ */
+async function resolveLiveResultsPage(pageUrl, env = process.env, { force = false } = {}) {
+  const start = String(pageUrl || SOURCE_PAGE).trim() || SOURCE_PAGE;
+  if (
+    !force &&
+    livePageCache.from === start &&
+    livePageCache.to &&
+    Date.now() - livePageCache.at < LIVE_PAGE_TTL_MS
+  ) {
+    return livePageCache.to;
+  }
+  try {
+    const response = await axios.get(start, {
+      timeout: Number(env.RESULTS_HTTP_TIMEOUT_MS || 20000),
+      maxRedirects: 5,
+      headers: {
+        'User-Agent': resultsUserAgent(env),
+        Accept: 'text/html,application/xhtml+xml',
+      },
+      validateStatus: (status) => status >= 200 && status < 400,
+    });
+    const live = responseFinalUrl(response, start);
+    livePageCache.from = start;
+    livePageCache.to = live;
+    livePageCache.at = Date.now();
+    return live;
+  } catch {
+    return start;
+  }
+}
+
+function refererOrigin(referer) {
+  try {
+    return new URL(referer).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+async function requestResultsDay(date, env, source, referer) {
+  const origin = refererOrigin(referer);
+  return axios.get(`${source.api}${date}`, {
     timeout: Number(env.RESULTS_HTTP_TIMEOUT_MS || 20000),
     headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+      'User-Agent': resultsUserAgent(env),
       Accept: 'application/json',
-      Referer: source.page,
+      Referer: referer,
+      ...(origin ? { Origin: origin } : {}),
     },
     validateStatus: () => true,
   });
+}
+
+async function fetchRecentResults(date, env = process.env, sourceConfig = null) {
+  const source = resolveResultsSource(sourceConfig);
+  let referer = await resolveLiveResultsPage(source.page, env);
+  let response = await requestResultsDay(date, env, source, referer);
+  if (response.status === 401 || response.status === 403) {
+    referer = await resolveLiveResultsPage(source.page, env, { force: true });
+    response = await requestResultsDay(date, env, source, referer);
+  }
   if (response.status < 200 || response.status >= 300) {
     throw new Error(`HTTP ${response.status}`);
   }
@@ -149,6 +231,7 @@ module.exports = {
   API_ROOT,
   STATUS_LABEL,
   resolveResultsSource,
+  resolveLiveResultsPage,
   teamLogoUrl,
   parseResultsPayload,
   resultDates,

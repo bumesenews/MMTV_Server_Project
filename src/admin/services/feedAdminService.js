@@ -24,7 +24,7 @@ const FEED_META = {
   results: {
     label: 'Football Results',
     githubFile: 'results.json',
-    defaultSource: 'https://socolivezu.tv/kqbd/',
+    defaultSource: 'https://socolivezcq.tv/kqbd/',
   },
 };
 

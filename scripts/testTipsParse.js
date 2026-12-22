@@ -224,5 +224,37 @@ assert(
     midnight.tomorrow.tips[0].date === '2026-10-22'
 );
 
+const aliasFilter = filterTipsToMatchFixtures(
+  {
+    today: {
+      date: '2026-12-22',
+      tips: [
+        {
+          id: 'sporting',
+          homeTeam: 'Sporting Lisbon',
+          awayTeam: 'Estoril',
+          date: '2026-12-22',
+          prediction: 'Home 3-0',
+        },
+      ],
+    },
+    tomorrow: { date: '2026-12-23', tips: [] },
+  },
+  [
+    {
+      homeTeam: 'Sporting CP',
+      awayTeam: 'Estoril',
+      kickoff: '2026-12-23T03:15:00.000+06:30',
+    },
+  ],
+  new Normalizer({
+    teams: [{ standardName: 'Sporting CP', aliases: ['Sporting Lisbon'] }],
+  })
+);
+assert(
+  'PredictZ Sporting Lisbon matches Sporting CP',
+  aliasFilter.tomorrow.count === 1 && aliasFilter.tomorrow.tips[0].id === 'sporting'
+);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

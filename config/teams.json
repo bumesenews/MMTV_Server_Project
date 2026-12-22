@@ -18,6 +18,15 @@
       ]
     },
     {
+      "standardName": "Académico de Viseu",
+      "aliases": [
+        "Académico de Viseu",
+        "Academico de Viseu",
+        "Academico Viseu",
+        "Académico Viseu"
+      ]
+    },
+    {
       "standardName": "AC Milan",
       "aliases": [
         "AC Milan",
@@ -300,7 +309,9 @@
     {
       "standardName": "Braga",
       "aliases": [
-        "Braga"
+        "Braga",
+        "SC Braga",
+        "Sporting Braga"
       ]
     },
     {
@@ -558,6 +569,13 @@
       "standardName": "Escorpiones",
       "aliases": [
         "Escorpiones"
+      ]
+    },
+    {
+      "standardName": "Estoril",
+      "aliases": [
+        "Estoril",
+        "Estoril Praia"
       ]
     },
     {
@@ -1597,7 +1615,9 @@
     {
       "standardName": "Sporting CP",
       "aliases": [
-        "Sporting CP"
+        "Sporting CP",
+        "Sporting Lisbon",
+        "Sporting Clube de Portugal"
       ]
     },
     {

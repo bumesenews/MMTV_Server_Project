@@ -2217,7 +2217,7 @@ class Pipeline {
   }
 
   /**
-   * Football results from socolivezu.tv/kqbd.
+   * Football results from the live Socolive /kqbd/ page.
    * 06:00 Asia/Yangon, and 10:00 when that scrape stored no new results.
    * Defers while a match, highlight, or tips job is in progress.
    */

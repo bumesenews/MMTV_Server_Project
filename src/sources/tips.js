@@ -211,7 +211,7 @@ class TipsSource {
       if (htmlHasTipRows(axiosHtml)) return axiosHtml;
       logger.debug('PredictZ axios HTML has no tip rows, trying browser', { url });
     } catch (err) {
-      logger.debug('PredictZ axios blocked, trying browser', { url, error: err.message });
+      logger.warn('PredictZ axios blocked, trying browser', { url, error: err.message });
     }
 
     if (!this.browser) {
@@ -223,8 +223,13 @@ class TipsSource {
       const page = await this.browser.newPage();
       try {
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: this.browser.timeout || 25000 });
-        await page.waitForSelector('.pttr.ptcnt', { timeout: 30000 }).catch(() => {});
-        await sleep(800);
+        const deadline = Date.now() + 45000;
+        while (Date.now() < deadline) {
+          const html = await page.content();
+          if (htmlHasTipRows(html) || htmlHasDatedTipsHeading(html)) return html;
+          await sleep(1000);
+        }
+        await page.waitForSelector('.pttr.ptcnt', { timeout: 5000 }).catch(() => {});
         return await page.content();
       } finally {
         await this.browser.safeClosePage(page);

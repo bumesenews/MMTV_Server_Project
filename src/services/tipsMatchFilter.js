@@ -60,16 +60,36 @@ function logosFromFixture(tip, match, normalizer) {
  * Home and away order does not matter. Team aliases are applied before compare.
  * Each kept tip receives that fixture's logo on the matching team.
  */
+function fixtureNamePairs(match) {
+  const pairs = [[match?.homeTeam, match?.awayTeam]];
+  const originals = match?.originalNames && typeof match.originalNames === 'object'
+    ? Object.values(match.originalNames)
+    : [];
+  for (const row of originals) {
+    if (row?.homeTeam && row?.awayTeam) pairs.push([row.homeTeam, row.awayTeam]);
+  }
+  return pairs;
+}
+
+function rememberFixture(byPair, match, date, normalizer) {
+  for (const [homeTeam, awayTeam] of fixtureNamePairs(match)) {
+    const pair = pairKey(homeTeam, awayTeam, normalizer);
+    if (!pair) continue;
+    const list = byPair.get(pair) || [];
+    if (!list.some((item) => item.match === match && item.date === date)) {
+      list.push({ match, date });
+    }
+    byPair.set(pair, list);
+  }
+}
+
 function filterTipsToMatchFixtures(delivery, matches, normalizer) {
   const matcher = normalizer || new Normalizer();
   const byPair = new Map();
   for (const match of matches || []) {
     const date = yangonDateFromMatch(match);
-    const pair = pairKey(match.homeTeam, match.awayTeam, matcher);
-    if (!date || !pair) continue;
-    const list = byPair.get(pair) || [];
-    list.push({ match, date });
-    byPair.set(pair, list);
+    if (!date) continue;
+    rememberFixture(byPair, match, date, matcher);
   }
 
   const payload = delivery && typeof delivery === 'object' ? delivery : {};

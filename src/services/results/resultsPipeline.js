@@ -9,6 +9,7 @@ const {
   fetchRecentResults,
   buildResultsDelivery,
   resolveResultsSource,
+  resolveLiveResultsPage,
 } = require('./resultsSource');
 const { filterResultsToMatchFixtures } = require('./resultsMatchFilter');
 
@@ -83,10 +84,13 @@ function createResultsPipeline({ env = process.env, cache, github, fetchDay = fe
       inProcessSince = Date.now();
       const status = readStatus(env);
       try {
-        const source = resolveResultsSource(sourceConfig);
+        const configured = resolveResultsSource(sourceConfig);
+        const livePage = await resolveLiveResultsPage(configured.page, env);
+        const source = { ...configured, page: livePage };
         logger.info('Results source', {
           stage: 'results',
           page: source.page,
+          configuredPage: configured.page,
           api: source.api,
           card: source.selectors.card,
           href: source.attrs.href,
