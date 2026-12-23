@@ -247,13 +247,13 @@ assert('Tips retry 11:00', MORNING_FEEDS.tips.retryHour === 11);
   );
   state = applyMorningResult({}, 'highlights', at5, true);
   assert(
-    '08:00 highlights skips after new data',
-    morningSlotShouldRun('highlights', at8, state) === false
+    '08:00 highlights still runs after 05:00 stored new data',
+    morningSlotShouldRun('highlights', at8, state) === true
   );
   state = applyMorningResult(state, 'highlights', at8, false);
   assert(
-    'A later empty run keeps the fresh flag',
-    morningSlotShouldRun('highlights', at8, state) === false
+    '08:00 highlights still runs after a later empty mark',
+    morningSlotShouldRun('highlights', at8, state) === true
   );
   assert(
     '08:00 highlights runs when the 05:00 job never recorded',

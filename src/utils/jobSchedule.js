@@ -23,8 +23,9 @@ const HEAVY_JOB_PRIORITY = Object.freeze({
 });
 
 /**
- * Morning scrapes (Asia/Yangon). The later hour runs only when the first
- * scrape stored no new data. See morningRetry.js.
+ * Morning scrapes (Asia/Yangon). Highlights run at both 05:00 and 08:00 so
+ * late 02:30 kickoffs are collected after videos are posted. Results and tips
+ * retry only when the first scrape stored no new data. See morningRetry.js.
  */
 const MORNING_FEEDS = Object.freeze({
   highlights: Object.freeze({ primaryHour: 5, retryHour: 8 }),

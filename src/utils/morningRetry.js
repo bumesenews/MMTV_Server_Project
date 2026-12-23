@@ -45,12 +45,18 @@ function applyMorningResult(state, feed, when, fresh) {
   return { ...(state || {}), [feed]: { date, fresh: Boolean(fresh) } };
 }
 
-/** Primary hours always run. The retry hour runs when today is not already fresh. */
+/**
+ * Primary hours always run.
+ * Highlights 08:00 always runs: 02:30 Yangon kickoffs often finish after 05:00,
+ * and signed playback URLs can make that first scrape look "fresh".
+ * Results and tips retry only when today is not already fresh.
+ */
 function morningSlotShouldRun(feed, when, state) {
   const spec = MORNING_FEEDS[feed];
   if (!spec) return true;
   const dt = wall(when);
   if (dt.hour !== spec.retryHour) return true;
+  if (feed === 'highlights') return true;
   const row = state?.[feed];
   return !(row && row.date === formatDate(dt) && row.fresh === true);
 }

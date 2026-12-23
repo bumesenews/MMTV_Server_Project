@@ -67,7 +67,7 @@ function tipsHaveNewData(previous, next) {
  * sync matches.json (remove End rows, merge streams) → GitHub PUT if changed
  *
  * Separate jobs (non-peak — see jobSchedule.DEFAULT_CRONS):
- * - Highlights 05:00, again 08:00 when the 05:00 scrape stored nothing new
+ * - Highlights 05:00 and 08:00 (08:00 collects late 02:30 kickoffs)
  * - Results 06:00, again 10:00 when the 06:00 scrape stored nothing new
  * - Tips 07:00, again 11:00 when the 07:00 scrape stored nothing new
  * - Highlight playback check every 2 days (04:00 gate): drop videos that cannot play
@@ -1341,18 +1341,13 @@ class Pipeline {
 
   /**
    * Dedicated highlight job (HIGHLIGHT_CRON):
-   * 05:00 Asia/Yangon, and 08:00 when that scrape stored no new highlights.
+   * 05:00 and 08:00 Asia/Yangon. The 08:00 run always scrapes so matches that
+   * kicked off at 02:30 can land after their highlight videos are posted.
    * highlight1 (Hoofoot) then highlight2 (Socolive), one after the other on 1GB RAM.
    * If highlight1 hangs or fails, highlight2 still runs.
    */
   async runHighlights({ force = false, slot = null } = {}) {
     this._clearStuckJobLocks();
-    if (slot === 'retry' && morningFeedIsFresh('highlights')) {
-      this._pendingHighlights = false;
-      this._highlightRunOpts = null;
-      logger.info('Highlights already have new data today — skip 08:00 run');
-      return { ok: true, reason: 'already_fresh' };
-    }
     if (!mayRunLowPriorityHeavyJob(null, { force })) {
       this._pendingHighlights = false;
       this._highlightRunOpts = null;

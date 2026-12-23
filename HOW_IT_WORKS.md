@@ -127,7 +127,7 @@ All crons use timezone **`Asia/Yangon`**. Module: `src/services/scheduler.js`.
 | Job | Env | Cron | Output |
 |-----|-----|------|--------|
 | Main pipeline | `PIPELINE_CRON` | `*/5 * * * *` | `matches.json` (fixtures + Match URL + extract + status + publish) |
-| Highlights | `HIGHLIGHT_CRON` | `0 5,8 * * *` | `highlight1.json` + `highlight2.json` (08:00 only if 05:00 stored nothing new) |
+| Highlights | `HIGHLIGHT_CRON` | `0 5,8 * * *` | `highlight1.json` + `highlight2.json` (both hours run; 08:00 picks up 02:30 kickoffs) |
 | Highlight playback | `HIGHLIGHT_PLAYBACK_CRON` | `0 4 * * *` | Every 2 days, remove highlight videos that cannot be played |
 | MyanmarTV | `MYANMARTV_CRON` | `*/8 * * * *` | `myanmartv.json` |
 | Tips | `TIPS_CRON` | `0 7,11 * * *` | `tips.json` (07:00, and 11:00 only if 07:00 stored nothing new) |
@@ -390,7 +390,7 @@ Helper script to verify sites vs today’s fixtures: `node scripts/checkTodayMat
 
 ### Highlights — `Pipeline.runHighlights`
 
-- Cron: 05:00 Asia/Yangon, and 08:00 when that scrape stored no new highlights (`HIGHLIGHT_CRON`)
+- Cron: 05:00 and 08:00 Asia/Yangon (`HIGHLIGHT_CRON`). The 08:00 scrape always runs so 02:30 kickoffs can land after highlight videos are posted.
 - Runs **highlight1** (Hoofoot) then **highlight2** (Socolive video-highlight) sequentially
 - Writes `highlight1.json` (+ legacy `highlight.json` mirror) and `highlight2.json`
 - Empty / failed scrape → keep previous; GitHub `refuse_empty`

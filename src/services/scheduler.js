@@ -28,12 +28,11 @@ const { isBrowserProtocolError } = require('../utils/streamExtractPolicy');
  * └── Matches only among Highlights and Tips. Those jobs are skipped (no backlog).
  * Results still runs and waits if a match, highlight, or tips job is in progress.
  *
- * Morning scrapes, Asia/Yangon. The second time runs only when the first
- * scrape did not store new data:
- * └── Highlights 05:00, again 08:00
+ * Morning scrapes, Asia/Yangon:
+ * └── Highlights 05:00 and 08:00 (08:00 always runs for late 02:30 kickoffs)
  * └── Highlight playback check every 2 days (daily 04:00 gate)
- * └── Results 06:00, again 10:00
- * └── Tips 07:00, again 11:00
+ * └── Results 06:00, again 10:00 when the 06:00 scrape stored no new data
+ * └── Tips 07:00, again 11:00 when the 07:00 scrape stored no new data
  * Results defers while Matches, Highlights, or Tips are actually running.
  *
  * Domain check (DOMAIN_CHECK_CRON, default every hour) — lightweight, not a heavy scrape.
@@ -126,10 +125,6 @@ class Scheduler {
             logger.info(
               'Peak football window (17:00–03:00 Yangon) — skip Highlights'
             );
-            return;
-          }
-          if (!shouldRunMorningSlot('highlights', at)) {
-            logger.info('Highlights already have new data today — skip 08:00 run');
             return;
           }
           try {
