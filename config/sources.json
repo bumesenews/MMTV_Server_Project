@@ -681,6 +681,7 @@
       "retentionDays": 5,
       "maxPages": 10,
       "maxItems": 40,
+      "collectTimeoutMs": 300000,
       "notes": "Socolive video-highlight last 5 days. List host https://socolivezq.tv/. GitHub highlight2.json."
     },
     {

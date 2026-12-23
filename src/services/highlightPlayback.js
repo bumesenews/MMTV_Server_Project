@@ -156,11 +156,14 @@ async function probeBytes(http, url, headers, timeout) {
       responseType: 'arraybuffer',
       maxRedirects: 5,
       validateStatus: () => true,
-      maxContentLength: 64 * 1024,
-      maxBodyLength: 64 * 1024,
+      maxContentLength: 8 * 1024 * 1024,
+      maxBodyLength: 8 * 1024 * 1024,
     });
     return validationFromStatus(Number(response?.status));
   } catch (err) {
+    if (/maxContentLength|maxBodyLength/i.test(String(err?.message || ''))) {
+      return { state: VALIDATION_STATE.AVAILABLE, statusCode: 200, reason: 'ok' };
+    }
     if (isTransientFetchError(err)) {
       return { state: VALIDATION_STATE.TIMEOUT, statusCode: null, reason: 'timeout' };
     }
@@ -273,7 +276,7 @@ async function checkHighlightPlayable(highlight, options = {}) {
       const segment = await probeFirstSegment(
         http,
         url,
-        result.headers || headers,
+        headers,
         timeout
       );
       if (segment && playbackDecision(segment) === 'remove') {

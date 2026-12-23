@@ -1442,7 +1442,7 @@ class Pipeline {
             cfg.collectTimeoutMs ||
               (feedKey === 'highlight1'
                 ? process.env.HIGHLIGHT1_TIMEOUT_MS || 150000
-                : process.env.HIGHLIGHT2_TIMEOUT_MS || 180000)
+                : process.env.HIGHLIGHT2_TIMEOUT_MS || 300000)
           );
           scraped = await Promise.race([
             source.collect({

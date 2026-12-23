@@ -1,3 +1,4 @@
+const axios = require('axios');
 const { load } = require('cheerio');
 const { DateTime } = require('luxon');
 const { logger, logEvent, events } = require('../utils/logger');
@@ -907,8 +908,9 @@ class HighlightSource {
     let result = highlights.map((h) => {
       const media = isDirectMediaUrl(h.m3u8);
       let referer = h.embedUrl || h.url || this.baseUrl;
-      if (/okcdn\.ru/i.test(media || '')) referer = 'https://ok.ru/';
+      if (/okcdn\.ru|vkuser\.net/i.test(media || '')) referer = 'https://ok.ru/';
       else if (/streamable\.com/i.test(media || '')) referer = h.embedUrl || 'https://streamable.com/';
+      else if (/wasabisys\.com|sportits\.com/i.test(media || '')) referer = h.url || this.baseUrl;
       return {
         id: h.id,
         title: h.title,
@@ -929,7 +931,7 @@ class HighlightSource {
 
     // A finished-match card with no Streamable file is not a highlight.
     // Dropping it lets the pipeline keep the previous file instead of blanks.
-    if (this.parser === 'dasfootball' || this.parser === 'timesoccer') {
+    if (this.parser === 'dasfootball' || this.parser === 'timesoccer' || this.parser === 'socolive') {
       const withMedia = result.filter((item) => item.m3u8);
       if (withMedia.length !== result.length) {
         logger.info('Highlights without a video file dropped', {
@@ -1057,7 +1059,15 @@ class HighlightSource {
     }
 
     embedUrl = unwrapEmbedTarget(embedUrl) || embedUrl;
+    if (/tinyurl\.com/i.test(embedUrl || '')) {
+      const resolved = await resolveEmbedRedirect(embedUrl);
+      if (resolved) embedUrl = unwrapEmbedTarget(resolved) || resolved;
+    }
     m3u8 = isDirectMediaUrl(m3u8);
+    const embedMedia = isDirectMediaUrl(embedUrl);
+    if (!m3u8 && embedMedia) {
+      m3u8 = (await remoteMediaPlayable(embedMedia, item.url || this.baseUrl)) ? embedMedia : null;
+    }
 
     if (!embedUrl && this.browser && this.parser !== 'socolive' && this.parser !== 'timesoccer') {
       await runExclusivePuppeteerTask(async () => {
@@ -1100,11 +1110,18 @@ class HighlightSource {
     if (!m3u8 && embedUrl && /streamable\.com/i.test(embedUrl)) {
       m3u8 = isDirectMediaUrl(await this.resolveStreamableFile(embedUrl));
     }
-    if (!m3u8 && embedUrl && embedUrl !== item.url && !/ok\.ru|streamable\.com|dasfootball\.com/i.test(embedUrl)) {
+    if (
+      !m3u8 &&
+      embedUrl &&
+      embedUrl !== item.url &&
+      !isDirectMediaUrl(embedUrl) &&
+      !/ok\.ru|streamable\.com|dasfootball\.com/i.test(embedUrl)
+    ) {
       m3u8 = isDirectMediaUrl(await this.findM3u8FromEmbed(embedUrl));
     }
     if (!m3u8 && mediaFileUrl(embedUrl)) {
-      m3u8 = mediaFileUrl(embedUrl);
+      const file = mediaFileUrl(embedUrl);
+      m3u8 = (await remoteMediaPlayable(file, item.url || this.baseUrl)) ? file : null;
     }
     if (m3u8 && !embedUrl) embedUrl = item.url;
     return { ...item, embedUrl: embedUrl || null, m3u8: m3u8 || null };
@@ -1360,6 +1377,55 @@ function pickBestM3u8(urls) {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+async function resolveEmbedRedirect(url) {
+  const target = String(url || '').trim();
+  if (!/^https?:\/\/(?:www\.)?tinyurl\.com\//i.test(target)) return target;
+  try {
+    const res = await axios.get(target, {
+      timeout: 15000,
+      maxRedirects: 0,
+      validateStatus: (status) => status >= 200 && status < 400,
+      headers: {
+        'User-Agent': process.env.USER_AGENT || DEFAULT_UA,
+        Accept: '*/*',
+      },
+    });
+    const location = res.headers?.location || res.headers?.Location;
+    return location ? new URL(location, target).href : target;
+  } catch (err) {
+    const location = err.response?.headers?.location || err.response?.headers?.Location;
+    if (location) {
+      try {
+        return new URL(location, target).href;
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  }
+}
+
+async function remoteMediaPlayable(url, referer) {
+  try {
+    const res = await axios.get(url, {
+      timeout: 12000,
+      maxRedirects: 5,
+      responseType: 'arraybuffer',
+      validateStatus: () => true,
+      headers: {
+        'User-Agent': process.env.USER_AGENT || DEFAULT_UA,
+        Range: 'bytes=0-1023',
+        ...(referer ? { Referer: referer } : {}),
+      },
+      maxContentLength: 8 * 1024 * 1024,
+      maxBodyLength: 8 * 1024 * 1024,
+    });
+    return res.status === 200 || res.status === 206;
+  } catch (err) {
+    return /maxContentLength|maxBodyLength/i.test(String(err.message || ''));
+  }
 }
 
 module.exports = {

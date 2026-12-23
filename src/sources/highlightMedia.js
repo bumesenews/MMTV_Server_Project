@@ -42,7 +42,10 @@ function extractOkCdnUrl(html) {
   const text = decodeEmbedText(html);
   const match =
     text.match(/hlsManifestUrl"\s*:\s*"(https:\/\/[^"]+)"/i) ||
-    text.match(/https:\/\/[^"'\\\s<>]+?\.okcdn\.ru\/video\.m3u8\?[^"'\\\s<>]+/i);
+    text.match(/ondemandHls"\s*:\s*"(https:\/\/[^"]+)"/i) ||
+    text.match(/https:\/\/[^"'\\\s<>]+?\.okcdn\.ru\/video\.m3u8\?[^"'\\\s<>]+/i) ||
+    text.match(/https:\/\/[^"'\\\s<>]+?\.vkuser\.net\/video\.m3u8\?[^"'\\\s<>]+/i) ||
+    text.match(/https:\/\/[^"'\\\s<>]+\/ondemand\/hls[^"'\\\s<>]*\.m3u8/i);
   return isDirectMediaUrl(match ? match[1] || match[0] : '');
 }
 

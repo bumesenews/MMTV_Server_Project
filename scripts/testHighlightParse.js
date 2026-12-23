@@ -202,6 +202,18 @@ assert('day-month helper', parseDayMonthDate('20', '08', '2026') === '2026-08-20
     'ok.ru manifest is a real m3u8',
     extractOkCdnUrl(okHtml) === 'https://vd400.okcdn.ru/video.m3u8?cmd=videoPlayerCdn&expires=1'
   );
+  const ondemandHtml =
+    'ondemandHls&quot;:&quot;https://ok6-1.vkuser.net/expires/1/ondemand/hls4_1.abc.m3u8&quot;';
+  assert(
+    'ok.ru ondemand hls is a real m3u8',
+    extractOkCdnUrl(ondemandHtml) === 'https://ok6-1.vkuser.net/expires/1/ondemand/hls4_1.abc.m3u8'
+  );
+  const vkHtml =
+    'hlsManifestUrl&quot;:&quot;https://ok6-15.vkuser.net/video.m3u8?cmd=videoPlayerCdn\\u0026expires=1&quot;';
+  assert(
+    'ok.ru vkuser manifest is a real m3u8',
+    extractOkCdnUrl(vkHtml) === 'https://ok6-15.vkuser.net/video.m3u8?cmd=videoPlayerCdn&expires=1'
+  );
   const page = new HighlightSource({
     config: { name: 'highlight2', parser: 'socolive', domains: ['https://socolivepp.tv/'] },
   });
