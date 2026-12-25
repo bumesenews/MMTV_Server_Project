@@ -1,3 +1,4 @@
+const os = require('os');
 const { logger, logEvent, events } = require('../utils/logger');
 const { Normalizer } = require('../utils/normalize');
 const { todayYangon, isTodayOrTomorrow } = require('../utils/time');
@@ -28,11 +29,13 @@ const { buildEngineStreamingSources } = require('../sources/registry');
 const { HighlightManager } = require('./highlightManager');
 const {
   checkHighlightPlayable,
-  isHighlightPlaybackDue,
   markPlaybackChecked,
-  playbackIntervalDays,
-  readPlaybackState,
 } = require('./highlightPlayback');
+const {
+  executeHighlightMonitor,
+  monitorPlanForHour,
+  toYangonHour,
+} = require('./highlightMonitor');
 const { getScraperMonitor, isTimeoutError } = require('../monitor/scraper.monitor');
 const { getGithubMonitor } = require('../monitor/github.monitor');
 const { getTelegramService } = require('./telegram.service');
@@ -70,7 +73,7 @@ function tipsHaveNewData(previous, next) {
  * - Highlights 05:00 and 08:00 (08:00 collects late 02:30 kickoffs)
  * - Results 06:00, again 10:00 when the 06:00 scrape stored nothing new
  * - Tips 07:00, again 11:00 when the 07:00 scrape stored nothing new
- * - Highlight playback check every 2 days (04:00 gate): drop videos that cannot play
+ * - Highlight playback monitor 06:00 / 12:00 / 16:00: verify streams, recover failed URLs, discover at noon
  * Peak 17:00–03:00 Yangon: Matches only among heavy scrapers.
  */
 class Pipeline {
@@ -110,6 +113,8 @@ class Pipeline {
     this._pendingMainLiveExtract = false;
     /** MainLive pages were already searched before the matches stream pass. */
     this._mainLiveExtractDone = false;
+    /** Read-only activity counter for in-flight MainLive extraction. */
+    this._mainLiveExtractActive = 0;
     this._drainingQueued = false;
     this.lastDiscoveryAt = null;
     this.lastDiscoverySummary = null;
@@ -254,7 +259,34 @@ class Pipeline {
    * MainLive is a short list, searched before the matches feed when both are due.
    * A saved Match URL is searched from kickoff−30 until kickoff+30, every 15 minutes.
    */
+  _beginMainLiveExtract() {
+    this._mainLiveExtractActive = Math.max(0, Number(this._mainLiveExtractActive) || 0) + 1;
+  }
+
+  _endMainLiveExtract() {
+    this._mainLiveExtractActive = Math.max(0, (Number(this._mainLiveExtractActive) || 0) - 1);
+  }
+
   async retryPendingMainLiveExtracts({ actor = 'scraper', force = false } = {}) {
+    const {
+      needsMainLiveExtract,
+      matchUrlEntries,
+      urlExtractPlan,
+    } = require('../admin/services/mainLiveExtractPolicy');
+    const { extractMainLiveStreams } = require('../admin/services/mainLiveExtract');
+    const mainLive = this.admin?.mainLive;
+    if (!mainLive || !this.admin?.publish) {
+      return { attempted: 0, found: 0 };
+    }
+    this._beginMainLiveExtract();
+    try {
+      return await this._retryPendingMainLiveExtractsLocked({ actor, force });
+    } finally {
+      this._endMainLiveExtract();
+    }
+  }
+
+  async _retryPendingMainLiveExtractsLocked({ actor = 'scraper', force = false } = {}) {
     const {
       needsMainLiveExtract,
       matchUrlEntries,
@@ -650,11 +682,12 @@ class Pipeline {
         api: { matches: 'https://www.fotmob.com/api/data/matches' },
       };
       const espnConfig = this.configLoader.getSourceConfig(sourcesDoc, 'espn') || {};
+      const socoliveConfig = this.configLoader.getSourceConfig(sourcesDoc, 'socolive') || {};
 
       let fixtures;
       try {
         fixtures = await this._collectFixturesTodayTomorrow(
-          { fotmobConfig, espnConfig, fixtureSource },
+          { fotmobConfig, espnConfig, socoliveConfig, fixtureSource },
           { force: forceStreamCheck }
         );
         if (this.admin?.leagues) {
@@ -958,7 +991,7 @@ class Pipeline {
    * Cached briefly so cron ticks still refresh evening fixtures.
    */
   async _collectFixturesTodayTomorrow(
-    { fotmobConfig, espnConfig, fixtureSource },
+    { fotmobConfig, espnConfig, socoliveConfig, fixtureSource },
     { force = false } = {}
   ) {
     const dayKey = todayYangon().toFormat('yyyy-MM-dd');
@@ -967,6 +1000,7 @@ class Pipeline {
       fotmobConfig?.api?.matches || '',
       espnConfig?.api?.scoreboard || '',
       (espnConfig?.leagues || []).map((league) => league.slug).join(','),
+      (socoliveConfig?.domains || []).join(','),
     ].join('|');
     const ttlMs = Math.max(
       0,
@@ -1000,30 +1034,38 @@ class Pipeline {
     const fixtureService = new FixtureService({
       config: fotmobConfig,
       espnConfig,
+      socoliveConfig,
       fixtureSource,
       normalizer: this.normalizer,
+      browserManager: this.browser,
+      socoliveEnabled: this.admin?.sources ? this.admin.sources.isEnabled('socolive') : true,
     });
     const fixtures = await fixtureService.collect();
     const todayTomorrow = (fixtures || []).filter((f) => isTodayOrTomorrow(f.kickoff));
+    const socoliveOnly =
+      todayTomorrow.length > 0 && todayTomorrow.every((fixture) => fixture.source === 'socolive');
 
     this.fixtureCache = {
       dayKey,
       cacheKey,
-      fetchedAt: Date.now(),
-      fixtures: todayTomorrow.map((f) => ({
-        ...f,
-        streams: [],
-        streamAttempts: {},
-      })),
+      fetchedAt: socoliveOnly ? 0 : Date.now(),
+      fixtures: socoliveOnly
+        ? []
+        : todayTomorrow.map((f) => ({
+            ...f,
+            streams: [],
+            streamAttempts: {},
+          })),
     };
 
     logger.info('Fixtures scraped (today + tomorrow)', {
       dayKey,
       fixtureSource,
-      count: this.fixtureCache.fixtures.length,
+      count: todayTomorrow.length,
+      source: todayTomorrow[0]?.source || fixtureSource,
     });
 
-    return this.fixtureCache.fixtures.map((f) =>
+    return todayTomorrow.map((f) =>
       this.normalizer.repairMatchLeague({ ...f })
     );
   }
@@ -1346,7 +1388,12 @@ class Pipeline {
    * highlight1 (Hoofoot) then highlight2 (Socolive), one after the other on 1GB RAM.
    * If highlight1 hangs or fails, highlight2 still runs.
    */
-  async runHighlights({ force = false, slot = null } = {}) {
+  async runHighlights({
+    force = false,
+    slot = null,
+    trackMorningFeed = true,
+    fromPlaybackMonitor = false,
+  } = {}) {
     this._clearStuckJobLocks();
     if (!mayRunLowPriorityHeavyJob(null, { force })) {
       this._pendingHighlights = false;
@@ -1358,7 +1405,7 @@ class Pipeline {
       logger.warn('Highlight job already running — skip overlapping run');
       return { ok: false, reason: 'already_running' };
     }
-    if (this.playbackRunning) {
+    if (this.playbackRunning && !fromPlaybackMonitor) {
       this._queueHighlights({ force, slot });
       logger.warn('Highlight playback check active — queue highlight job');
       return { ok: false, reason: 'playback_running', queued: true };
@@ -1393,7 +1440,7 @@ class Pipeline {
         logger.info('Highlight sources disabled — skip');
         return { ok: true, reason: 'disabled' };
       }
-      trackMorning = true;
+      trackMorning = trackMorningFeed !== false;
 
       const bundle = this.cache.getDeliveryBundle();
       const feedResults = {};
@@ -1624,7 +1671,7 @@ class Pipeline {
       await this._drainQueuedJobs().catch((err) => {
         logger.error('Queued job drain failed', { error: err.message });
       });
-      if (!this.running && !this.tipsRunning) {
+      if (!this.running && !this.tipsRunning && !this.playbackRunning) {
         try {
           await this.browser.close();
         } catch {
@@ -1634,156 +1681,244 @@ class Pipeline {
     }
   }
 
-  /**
-   * Every two days, probe each stored highlight video.
-   * Remove entries whose playlist or file cannot be played.
-   * Timeouts, HTTP 401/403, and 5xx keep the row (CDN blocks are not proof it is dead).
-   */
-  async pruneUnplayableHighlights({ force = false } = {}) {
-    this._clearStuckJobLocks();
-    const intervalDays = playbackIntervalDays(this.env);
-    const lastCheckedAt = readPlaybackState().lastCheckedAt || null;
-    if (!force && !isHighlightPlaybackDue(lastCheckedAt, null, intervalDays)) {
-      logger.info('Highlight playback check not due', { lastCheckedAt, intervalDays });
-      return { ok: true, reason: 'not_due', lastCheckedAt };
+  _highlightMonitorFreeMb() {
+    return os.freemem() / (1024 * 1024);
+  }
+
+  _highlightMonitorMemoryOk() {
+    const minMb = Number(this.env.HIGHLIGHT_MONITOR_MIN_FREE_MB || 120);
+    return this._highlightMonitorFreeMb() >= minMb;
+  }
+
+  _readHighlightMonitorFeeds() {
+    const highlight1Delivery =
+      this.cache.getDelivery('highlight1') || this.cache.getDelivery('highlight');
+    const highlight2Delivery = this.cache.getDelivery('highlight2');
+    return {
+      highlight1: Array.isArray(highlight1Delivery?.highlights) ? highlight1Delivery.highlights : [],
+      highlight2: Array.isArray(highlight2Delivery?.highlights) ? highlight2Delivery.highlights : [],
+      highlight1Delivery,
+      highlight2Delivery,
+    };
+  }
+
+  async _recoverHighlightMatch(highlight, feedKey) {
+    const config = await this.configLoader.load(false);
+    const cfg = this._highlightConfigs(config.sources).find(
+      (row) => this._highlightFeedKey(row) === feedKey
+    );
+    if (!cfg) return { ok: false, reason: 'source_disabled' };
+    if (!highlight?.url) return { ok: false, reason: 'missing_source_url' };
+    const source = new HighlightSource({
+      config: cfg,
+      browserManager: this.browser,
+    });
+    const refreshed = await source.refreshPlayback(highlight);
+    if (!refreshed?.m3u8) {
+      return { ok: false, reason: refreshed?.error || 'replacement_not_found', m3u8: null };
     }
+    return {
+      ok: true,
+      m3u8: refreshed.m3u8,
+      embed_url: refreshed.embed_url || refreshed.embedUrl || null,
+      headers: refreshed.headers || highlight.headers || null,
+    };
+  }
+
+  async _writeRecoveredHighlightFeeds(feeds, { feedsDirty } = {}) {
+    const manager = new HighlightManager();
+    const github = {};
+    const result = {
+      highlightJsonUpdated: false,
+      highlight2JsonUpdated: false,
+      github: 'unchanged',
+    };
+    if (feedsDirty?.highlight1) {
+      const previous =
+        this.cache.getDelivery('highlight1') || this.cache.getDelivery('highlight');
+      const nextDelivery = manager.buildDelivery(feeds.highlight1, {
+        source: previous?.source || '',
+        scraped_at: new Date().toISOString(),
+      });
+      this.cache.writeJson(this.cache.deliveryFiles.highlight1, nextDelivery);
+      this.cache.writeJson(this.cache.deliveryFiles.highlight, nextDelivery);
+      const current = this.cache.getCurrent();
+      if (current) {
+        this.cache.saveGenerated({
+          ...current,
+          highlights: feeds.highlight1,
+          highlightCount: feeds.highlight1.length,
+        });
+      }
+      result.highlightJsonUpdated = true;
+      try {
+        github.highlight1 = await this.github.uploadJsonIfChanged(
+          this.github.paths.highlight1,
+          nextDelivery,
+          { previousLocal: previous, feedKey: 'highlight1' }
+        );
+        github.highlight = await this.github.uploadJsonIfChanged(
+          this.github.paths.highlight,
+          nextDelivery,
+          { previousLocal: previous, feedKey: 'highlight' }
+        );
+      } catch (err) {
+        github.highlight1 = { uploaded: false, reason: 'github_error', error: err.message };
+      }
+    }
+    if (feedsDirty?.highlight2) {
+      const previous = this.cache.getDelivery('highlight2');
+      const nextDelivery = manager.buildDelivery(feeds.highlight2, {
+        source: previous?.source || '',
+        scraped_at: new Date().toISOString(),
+      });
+      this.cache.writeJson(this.cache.deliveryFiles.highlight2, nextDelivery);
+      result.highlight2JsonUpdated = true;
+      try {
+        github.highlight2 = await this.github.uploadJsonIfChanged(
+          this.github.paths.highlight2,
+          nextDelivery,
+          { previousLocal: previous, feedKey: 'highlight2' }
+        );
+      } catch (err) {
+        github.highlight2 = { uploaded: false, reason: 'github_error', error: err.message };
+      }
+    }
+    const uploads = Object.values(github);
+    if (!uploads.length) result.github = 'not_applicable';
+    else if (uploads.some((row) => row?.reason === 'github_error')) result.github = 'failed';
+    else if (uploads.some((row) => row?.uploaded)) result.github = 'updated';
+    else result.github = 'unchanged';
+    result.githubFeeds = github;
+    return result;
+  }
+
+  /**
+   * Playback monitor. Does not delete highlight rows.
+   * Failed streams are recovered from the original match page; unverified URLs are never written.
+   */
+  async monitorHighlightPlayback({ force = false, hour = null } = {}) {
+    this._clearStuckJobLocks();
     if (!mayRunLowPriorityHeavyJob(null, { force })) {
       logger.info('Peak football window — skip highlight playback check');
       return { ok: false, reason: 'peak_window' };
     }
     if (this.playbackRunning) {
+      logger.warn('Highlight playback monitor already running — skip overlapping run');
       return { ok: false, reason: 'already_running' };
     }
-    if (this.highlightRunning || this.running) {
-      logger.info('Highlight playback check deferred — another job is writing feeds');
-      return { ok: false, reason: 'busy' };
-    }
 
+    const plan = monitorPlanForHour(hour == null ? toYangonHour() : hour);
     this.playbackRunning = true;
     this._playbackSince = Date.now();
     const startedAt = Date.now();
-    const removed = [];
-    const feeds = {};
+    let usedBrowser = false;
 
     try {
-      const bundle = this.cache.getDeliveryBundle();
-      const feedKeys = ['highlight1', 'highlight2'];
-      let anyRemoved = false;
-
-      for (const feedKey of feedKeys) {
-        const previous =
-          bundle[feedKey] ||
-          (feedKey === 'highlight1' ? bundle.highlight : null);
-        const list = Array.isArray(previous?.highlights) ? previous.highlights : [];
-        if (!previous || !list.length) {
-          feeds[feedKey] = { ok: true, checked: 0, removed: 0, kept: 0 };
-          continue;
-        }
-
-        const kept = [];
-        const dropped = [];
-        for (const highlight of list) {
-          let verdict;
-          try {
-            verdict = await checkHighlightPlayable(highlight);
-          } catch (err) {
-            verdict = { remove: false, reason: 'check_failed', state: null };
-            logger.warn('Highlight playback check failed — keep video', {
-              feed: feedKey,
-              id: highlight?.id || null,
-              error: err.message,
+      const executed = await executeHighlightMonitor(
+        plan,
+        {
+          probeAttempts: Number(this.env.HIGHLIGHT_PLAYBACK_PROBE_ATTEMPTS || 2),
+          recoverAttempts: Number(this.env.HIGHLIGHT_PLAYBACK_RECOVER_ATTEMPTS || 2),
+          retryDelayMs: Number(this.env.HIGHLIGHT_PLAYBACK_RETRY_DELAY_MS || 400),
+          readFeeds: async () => this._readHighlightMonitorFeeds(),
+          checkPlayable: (highlight) => checkHighlightPlayable(highlight),
+          liveBusy: async () => Boolean(this.running),
+          recoveryBlocked: async () => {
+            if (this.running) return true;
+            if (!this._highlightMonitorMemoryOk()) return true;
+            if (this.resultsRunning || this.tipsRunning || this.highlightRunning) {
+              const idle = await this._waitForHighlightChromeSlot(180000);
+              if (!idle) return true;
+            }
+            return Boolean(this.running) || !this._highlightMonitorMemoryOk();
+          },
+          recoverMatch: async (highlight, feedKey) => {
+            usedBrowser = true;
+            return this._recoverHighlightMatch(highlight, feedKey);
+          },
+          validateReplacement: (highlight) => checkHighlightPlayable(highlight),
+          discoverNew: async () => {
+            usedBrowser = true;
+            const before = this._readHighlightMonitorFeeds();
+            const beforeIds = {
+              highlight1: new Set(before.highlight1.map((row) => String(row.id || row.url || ''))),
+              highlight2: new Set(before.highlight2.map((row) => String(row.id || row.url || ''))),
+            };
+            const discovery = await this.runHighlights({
+              force: false,
+              slot: 'playback-discover',
+              trackMorningFeed: false,
+              fromPlaybackMonitor: true,
             });
-          }
-          if (verdict.remove) {
-            dropped.push({
-              id: highlight?.id || null,
-              title: highlight?.title || '',
-              reason: verdict.reason,
-            });
-            logger.info('Removing unplayable highlight', {
-              feed: feedKey,
-              id: highlight?.id || null,
-              title: highlight?.title || '',
-              reason: verdict.reason,
-            });
-          } else {
-            kept.push(highlight);
-          }
-        }
+            const after = this._readHighlightMonitorFeeds();
+            const keyOf = (row) => String(row.id || row.url || '');
+            const countNew = (prev, next) => next.filter((row) => !prev.has(keyOf(row))).length;
+            const countUpdated = (prevList, nextList) => {
+              const prevMap = new Map(prevList.map((row) => [keyOf(row), row]));
+              return nextList.filter((row) => {
+                const prev = prevMap.get(keyOf(row));
+                if (!prev) return false;
+                return (
+                  String(prev.m3u8 || '') !== String(row.m3u8 || '') ||
+                  String(prev.title || '') !== String(row.title || '') ||
+                  String(prev.url || '') !== String(row.url || '')
+                );
+              }).length;
+            };
+            const new1 = countNew(beforeIds.highlight1, after.highlight1);
+            const new2 = countNew(beforeIds.highlight2, after.highlight2);
+            const updated1 = countUpdated(before.highlight1, after.highlight1);
+            const updated2 = countUpdated(before.highlight2, after.highlight2);
+            return {
+              newMatches: new1 + new2,
+              updatedMatches: updated1 + updated2,
+              newDataDiscovered: new1 + new2 + updated1 + updated2 > 0,
+              highlight1: after.highlight1,
+              highlight2: after.highlight2,
+              highlight1Changed: new1 > 0,
+              highlight2Changed: new2 > 0,
+              github: discovery?.github?.uploaded ? 'updated' : discovery?.reason || 'unchanged',
+              discovery,
+            };
+          },
+          writeFeeds: (feeds, meta) => this._writeRecoveredHighlightFeeds(feeds, meta),
+          closeBrowser: async () => {
+            if (!usedBrowser) return;
+            if (this.running || this.highlightRunning || this.tipsRunning) return;
+            try {
+              await this.browser.close();
+            } catch {
+              // ignore
+            }
+          },
+        },
+        { when: new Date() }
+      );
 
-        feeds[feedKey] = {
-          ok: true,
-          checked: list.length,
-          removed: dropped.length,
-          kept: kept.length,
-        };
-        removed.push(...dropped.map((row) => ({ feed: feedKey, ...row })));
-        if (!dropped.length) continue;
-
-        anyRemoved = true;
-        const manager = new HighlightManager();
-        const nextDelivery = manager.buildDelivery(kept, {
-          source: previous.source || '',
-          scraped_at: new Date().toISOString(),
-        });
-        this.cache.writeJson(this.cache.deliveryFiles[feedKey], nextDelivery);
-        bundle[feedKey] = nextDelivery;
-        if (feedKey === 'highlight1') {
-          this.cache.writeJson(this.cache.deliveryFiles.highlight, nextDelivery);
-          bundle.highlight = nextDelivery;
-          const current = this.cache.getCurrent();
-          if (current) {
-            this.cache.saveGenerated({
-              ...current,
-              highlights: kept,
-              highlightCount: kept.length,
-            });
-          }
-        }
-
-        try {
-          const github = await this.github.uploadJsonIfChanged(
-            this.github.paths[feedKey],
-            nextDelivery,
-            { previousLocal: previous, feedKey }
-          );
-          feeds[feedKey].uploaded = Boolean(github?.uploaded);
-          feeds[feedKey].github = github?.reason || (github?.uploaded ? 'updated' : 'unchanged');
-          if (feedKey === 'highlight1') {
-            await this.github.uploadJsonIfChanged(
-              this.github.paths.highlight,
-              nextDelivery,
-              { previousLocal: previous, feedKey: 'highlight' }
-            );
-          }
-        } catch (err) {
-          feeds[feedKey].uploaded = false;
-          feeds[feedKey].github = 'github_error';
-          logger.warn('Highlight playback GitHub upload failed', {
-            feed: feedKey,
-            error: err.message,
-          });
-        }
-      }
-
+      const report = executed.report;
       markPlaybackChecked(
         {
-          removed: removed.length,
-          kept: feedKeys.reduce((sum, key) => sum + (feeds[key]?.kept || 0), 0),
+          removed: 0,
+          kept: report.playback.working,
+          recovered: report.recovery.successful,
+          unavailable: report.playback.unavailable,
+          slot: plan.slot,
         },
         new Date()
       );
 
       this.lastPlaybackRun = {
         ok: true,
-        reason: anyRemoved ? 'pruned' : 'all_playable',
-        removed: removed.length,
-        feeds,
-        at: new Date().toISOString(),
+        reason: report.outcome,
+        slot: plan.slot,
+        report,
+        at: report.executionTime,
         durationMs: Date.now() - startedAt,
       };
-      logEvent(events.SCRAPER_SUCCESS, 'Highlight playback check completed', this.lastPlaybackRun);
-      return { ok: true, ...this.lastPlaybackRun, removedItems: removed };
+      logEvent(events.SCRAPER_SUCCESS, 'Highlight playback monitor completed', this.lastPlaybackRun);
+      logger.info('Highlight playback monitor report', report);
+      return { ok: true, ...this.lastPlaybackRun };
     } catch (err) {
       this.lastPlaybackRun = {
         ok: false,
@@ -1791,15 +1926,37 @@ class Pipeline {
         at: new Date().toISOString(),
         durationMs: Date.now() - startedAt,
       };
-      logEvent(events.SCRAPER_ERROR, 'Highlight playback check failed', { error: err.message });
+      logEvent(events.SCRAPER_ERROR, 'Highlight playback monitor failed', { error: err.message });
       return { ok: false, reason: err.message };
     } finally {
       this.playbackRunning = false;
       this._playbackSince = 0;
+      if (usedBrowser && !this.running && !this.highlightRunning && !this.tipsRunning) {
+        try {
+          await this.browser.close();
+        } catch {
+          // ignore
+        }
+      }
       await this._drainQueuedJobs().catch((err) => {
         logger.error('Queued job drain failed', { error: err.message });
       });
     }
+  }
+
+  async _waitForHighlightChromeSlot(maxMs = 180000) {
+    const start = Date.now();
+    while (this.resultsRunning || this.tipsRunning || this.highlightRunning) {
+      if (this.running) return false;
+      if (Date.now() - start >= maxMs) return false;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    return !this.running;
+  }
+
+  /** @deprecated Use monitorHighlightPlayback. Kept for admin/CLI compatibility. */
+  async pruneUnplayableHighlights(opts = {}) {
+    return this.monitorHighlightPlayback({ force: opts.force !== false, hour: opts.hour });
   }
 
   async _drainQueuedJobs() {

@@ -11,11 +11,7 @@ const {
   morningSlotName,
   shouldRunMorningSlot,
 } = require('../utils/morningRetry');
-const {
-  isHighlightPlaybackDue,
-  playbackIntervalDays,
-  readPlaybackState,
-} = require('./highlightPlayback');
+const { monitorPlanForHour } = require('./highlightMonitor');
 const { isBrowserProtocolError } = require('../utils/streamExtractPolicy');
 
 /**
@@ -30,7 +26,7 @@ const { isBrowserProtocolError } = require('../utils/streamExtractPolicy');
  *
  * Morning scrapes, Asia/Yangon:
  * └── Highlights 05:00 and 08:00 (08:00 always runs for late 02:30 kickoffs)
- * └── Highlight playback check every 2 days (daily 04:00 gate)
+ * └── Highlight playback monitor 06:00, 12:00, and 16:00 (12:00 also discovers new highlights)
  * └── Results 06:00, again 10:00 when the 06:00 scrape stored no new data
  * └── Tips 07:00, again 11:00 when the 07:00 scrape stored no new data
  * Results defers while Matches, Highlights, or Tips are actually running.
@@ -223,11 +219,12 @@ class Scheduler {
         playbackExpression,
         async () => {
           const at = nowYangon();
-          const lastCheckedAt = readPlaybackState().lastCheckedAt || null;
+          const plan = monitorPlanForHour(at.hour);
           logger.info('Highlight playback scheduler tick', {
             at: at.toISO(),
             expression: playbackExpression,
-            lastCheckedAt,
+            slot: plan.slot,
+            timezone: 'Asia/Yangon',
           });
           if (!mayRunLowPriorityHeavyJob(at)) {
             logger.info(
@@ -235,14 +232,11 @@ class Scheduler {
             );
             return;
           }
-          if (
-            !isHighlightPlaybackDue(lastCheckedAt, at.toJSDate(), playbackIntervalDays(this.env))
-          ) {
-            logger.info('Highlight videos checked within the last two days — skip');
-            return;
-          }
           try {
-            await this.pipeline.pruneUnplayableHighlights({ force: false });
+            await this.pipeline.monitorHighlightPlayback({
+              force: false,
+              hour: at.hour,
+            });
           } catch (err) {
             logger.error('Scheduled highlight playback check failed', {
               error: err.message,

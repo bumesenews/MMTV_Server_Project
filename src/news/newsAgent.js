@@ -1,0 +1,708 @@
+'use strict';
+
+const { collectFromSources } = require('./rssClient');
+const { DuplicateStore, readJsonResult } = require('./duplicateStore');
+const { RetryQueue } = require('./retryQueue');
+const { classifyArticle } = require('./classifier');
+const { summarizeArticle } = require('./summarizer');
+const { qualityCheck } = require('./qualityCheck');
+const { evaluateResourceGuard } = require('./resourceGuard');
+const { publishLocalNews } = require('./newsPublisher');
+const { queueBreakingNotification } = require('./notificationQueue');
+const { deliverNews } = require('./deliveryService');
+const { ArticleStore } = require('./articleStore');
+const { UsageStore } = require('./usageStore');
+const { retentionWindow } = require('./retention');
+const { logger } = require('./logger');
+
+function loadExistingFeed(newsPath) {
+  const result = readJsonResult(newsPath);
+  if (result.status === 'missing') {
+    return { ok: true, missing: true, articles: [], feed: null };
+  }
+  if (result.status === 'corrupt') {
+    return { ok: false, error: result.error, articles: [], feed: null };
+  }
+  if (!result.data || typeof result.data !== 'object' || !Array.isArray(result.data.articles)) {
+    return { ok: false, error: 'invalid news.json shape', articles: [], feed: null };
+  }
+  return { ok: true, missing: false, articles: result.data.articles, feed: result.data };
+}
+
+function mergeFeedArticles(existing, incoming, maxFeedArticles) {
+  const byId = new Map();
+  for (const article of [...incoming, ...existing]) {
+    if (!article?.id || byId.has(article.id)) continue;
+    byId.set(article.id, article);
+  }
+  return [...byId.values()]
+    .sort((a, b) => String(b.publishedAt || '').localeCompare(String(a.publishedAt || '')))
+    .slice(0, maxFeedArticles);
+}
+
+function publishPublicFeed({ config, articles, sourceUsed, now }) {
+  return publishLocalNews({
+    newsPath: config.newsPath,
+    articles,
+    sourceUsed,
+    timezone: config.timezone,
+    now,
+    retentionDays: config.retentionDays,
+    maxFeedArticles: config.maxFeedArticles,
+  });
+}
+
+function rememberFailure(store, retryQueue, article, error) {
+  const retry = retryQueue.enqueue(article, error);
+  if (retry.queueFull) {
+    return retry;
+  }
+  if (retry.exhausted || retryQueue.isDead(article.id)) {
+    store.remember(article, 'rejected');
+    retryQueue.remove(article.id);
+  }
+  return retry;
+}
+
+let tickInProgress = false;
+
+function isTickInProgress() {
+  return tickInProgress;
+}
+
+async function recheckLivePriority({
+  skipGuard,
+  config,
+  now,
+  osModule,
+  httpGet,
+  log,
+  stage,
+}) {
+  if (skipGuard) return { allowed: true, reason: 'skipped_guard', stage };
+  const guard = await evaluateResourceGuard({ config, now, osModule, httpGet });
+  if (!guard.allowed) {
+    log.info('News Agent paused', { reason: guard.reason, stage, ram: guard.ram });
+    return { ...guard, allowed: false, stage };
+  }
+  return { ...guard, allowed: true, stage };
+}
+
+function persistCompletedArticles(articleStore, stored) {
+  if (stored.length > 0) {
+    articleStore.upsertMany(stored);
+  }
+}
+
+function pausedTickResult({
+  store,
+  articleStore,
+  stored = [],
+  processed = 0,
+  reason,
+  stage,
+  collected,
+}) {
+  persistCompletedArticles(articleStore, stored);
+  store.markRun({
+    paused: true,
+    reason,
+    stage,
+    processed,
+    stored: stored.length,
+    sourceUsed: collected?.source?.id || null,
+  });
+  return {
+    ok: true,
+    paused: true,
+    reason,
+    stage,
+    processed,
+    stored: stored.length,
+    preservedNews: true,
+    sourceUsed: collected?.source?.id || null,
+    attempts: collected?.attempts || [],
+    github: null,
+    telegram: null,
+    push: null,
+    delivery: null,
+  };
+}
+
+async function processOneArticle(raw, { config, store, retryQueue, log, httpPost }) {
+  const duplicate = store.findDuplicate(raw);
+  if (duplicate.duplicate) {
+    return { status: 'duplicate', reason: duplicate.reason, id: raw.id };
+  }
+  if (retryQueue.isDead(raw.id)) {
+    store.remember(raw, 'rejected');
+    return { status: 'rejected', reason: 'retry_exhausted', id: raw.id };
+  }
+
+  const classification = classifyArticle(raw);
+  const article = {
+    ...raw,
+    category: classification.category,
+    notifyPush: classification.category === 'breaking' ? classification.notifyPush : false,
+    classificationReason: classification.reason,
+  };
+
+  const summary = await summarizeArticle(article, {
+    config,
+    policy: config.sourcePolicies[article.source],
+    httpPost,
+    log,
+  });
+
+  const enriched = {
+    ...article,
+    title: summary.title,
+    summary: summary.summary,
+    myanmarTitle: summary.myanmarTitle,
+    myanmarSummary: summary.myanmarSummary,
+    language: summary.language,
+    translationStatus: summary.translationStatus,
+    rewriteAllowed: summary.rewriteAllowed,
+    aiCalled: summary.aiCalled,
+  };
+
+  const quality = qualityCheck(enriched, summary);
+  if (!quality.ok) {
+    rememberFailure(store, retryQueue, raw, quality.errors.join(','));
+    return { status: 'rejected', errors: quality.errors, id: raw.id };
+  }
+
+  store.remember(enriched, 'stored');
+  retryQueue.remove(enriched.id);
+
+  const notification = queueBreakingNotification(enriched, store);
+
+  return {
+    status: 'stored',
+    article: enriched,
+    notification,
+  };
+}
+
+async function runNewsTick({
+  config,
+  log = logger,
+  httpGet,
+  httpPost,
+  githubHttp,
+  telegramHttpPost,
+  messaging,
+  sleepFn,
+  now,
+  osModule,
+  skipGuard = false,
+} = {}) {
+  if (tickInProgress) {
+    log.info('News tick skipped because another tick is already running');
+    return {
+      ok: true,
+      skipped: true,
+      paused: true,
+      processed: 0,
+      reason: 'tick_in_progress',
+      preservedNews: true,
+    };
+  }
+
+  tickInProgress = true;
+  try {
+    return await runNewsTickLocked({
+      config,
+      log,
+      httpGet,
+      httpPost,
+      githubHttp,
+      telegramHttpPost,
+      messaging,
+      sleepFn,
+      now,
+      osModule,
+      skipGuard,
+    });
+  } finally {
+    tickInProgress = false;
+  }
+}
+
+async function runNewsTickLocked({
+  config,
+  log = logger,
+  httpGet,
+  httpPost,
+  githubHttp,
+  telegramHttpPost,
+  messaging,
+  sleepFn,
+  now,
+  osModule,
+  skipGuard = false,
+} = {}) {
+  const store = new DuplicateStore(config.statePath);
+  const retryQueue = new RetryQueue(config.retryPath, {
+    maxAttempts: config.maxRetryAttempts,
+    maxPending: config.maxRetryQueue,
+    maxDeadLetters: config.maxDeadLetters,
+  });
+  const articleStore = new ArticleStore(config.articlesPath, {
+    maxArticles: config.maxStoredArticles,
+    retentionDays: config.retentionDays,
+    timezone: config.timezone,
+  });
+  const usageStore = new UsageStore(config.usagePath);
+  const existingFeed = loadExistingFeed(config.newsPath);
+
+  if (store.corrupt) {
+    log.error('News state.json is corrupt; refusing to process', { error: store.corruptError });
+    return { ok: false, paused: false, processed: 0, error: 'state_json_corrupt', preservedNews: true };
+  }
+  if (retryQueue.corrupt) {
+    log.error('News retry.json is corrupt; refusing to process', { error: retryQueue.corruptError });
+    return { ok: false, paused: false, processed: 0, error: 'retry_json_corrupt', preservedNews: true };
+  }
+  if (articleStore.corrupt) {
+    log.error('News articles.json is corrupt; refusing to process', { error: articleStore.corruptError });
+    return { ok: false, paused: false, processed: 0, error: 'articles_json_corrupt', preservedNews: true };
+  }
+  if (!existingFeed.ok) {
+    log.error('News news.json is corrupt; refusing to overwrite', { error: existingFeed.error });
+    return { ok: false, paused: false, processed: 0, error: 'news_json_corrupt', preservedNews: true };
+  }
+
+  articleStore.seedFrom(existingFeed.articles);
+  articleStore.prune({ now });
+  if (!articleStore.corrupt) articleStore.save();
+
+  const guardArgs = { skipGuard, config, now, osModule, httpGet, log };
+  const startGuard = await recheckLivePriority({ ...guardArgs, stage: 'tick_start' });
+  if (!startGuard.allowed) {
+    return pausedTickResult({
+      store,
+      articleStore,
+      reason: startGuard.reason,
+      stage: 'tick_start',
+    });
+  }
+
+  const retryArticles = retryQueue.peek(config.maxArticlesPerRun);
+  const collected = await collectFromSources({
+    sources: config.sources,
+    timeoutMs: config.httpTimeoutMs,
+    userAgent: config.userAgent,
+    httpGet,
+    log,
+    maxBytes: config.rssMaxBytes,
+    maxItems: config.rssMaxItems,
+    maxExtractedArticles: config.maxExtractedArticles,
+    maxTitleLength: config.maxTitleLength,
+    maxSummaryLength: config.maxSummaryLength,
+    beforeFetch: async (source) =>
+      recheckLivePriority({
+        ...guardArgs,
+        stage: `rss:${source?.id || 'unknown'}`,
+      }),
+  });
+
+  if (collected.paused) {
+    return pausedTickResult({
+      store,
+      articleStore,
+      reason: collected.reason,
+      stage: collected.stage || 'rss',
+      collected,
+    });
+  }
+
+  if (!collected.ok && retryArticles.length === 0) {
+    log.warn('News collection failed', { attempts: collected.attempts, error: collected.error });
+    const publishGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_publication' });
+    if (!publishGuard.allowed) {
+      return pausedTickResult({
+        store,
+        articleStore,
+        reason: publishGuard.reason,
+        stage: 'local_publication',
+        collected,
+      });
+    }
+    const rebuilt = rebuildPublicFeedIfNeeded({
+      config,
+      store,
+      articleStore,
+      existingFeed,
+      sourceUsed: existingFeed.articles[0]?.source || null,
+      now,
+      storedCount: 0,
+    });
+    const deliveryGuard = await recheckLivePriority({ ...guardArgs, stage: 'delivery' });
+    if (!deliveryGuard.allowed) {
+      return pausedTickResult({
+        store,
+        articleStore,
+        reason: deliveryGuard.reason,
+        stage: 'delivery',
+        collected,
+      });
+    }
+    const delivery = await maybeDeliver({
+      config,
+      feed: rebuilt.feed,
+      log,
+      githubHttp,
+      telegramHttpPost,
+      messaging,
+      sleepFn,
+      newlyStoredIds: [],
+      telegramArticles: articleStore.articles,
+      now,
+      beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
+    });
+    if (delivery?.paused) {
+      store.markRun({
+        paused: true,
+        reason: delivery.reason,
+        stage: 'delivery',
+        collected: false,
+        preservedNews: true,
+      });
+      return {
+        ok: true,
+        paused: true,
+        reason: delivery.reason,
+        stage: 'delivery',
+        processed: 0,
+        preservedNews: true,
+        feed: rebuilt.feed,
+        github: delivery.github || null,
+        telegram: delivery.telegram || null,
+        push: delivery.push || null,
+        delivery,
+      };
+    }
+    store.pruneSeen({ maxSeen: config.maxSeenArticles, keepIds: retryQueue.pendingIds() });
+    usageStore.recordTick({ stored: 0 });
+    store.markRun({ paused: false, collected: false, error: collected.error, preservedNews: true });
+    return {
+      ok: false,
+      paused: false,
+      processed: 0,
+      attempts: collected.attempts,
+      error: collected.error,
+      preservedNews: true,
+      feed: rebuilt.feed,
+      github: delivery?.github || null,
+      telegram: delivery?.telegram || null,
+      push: delivery?.push || null,
+      delivery,
+    };
+  }
+
+  const candidates = [];
+  const seenIds = new Set();
+  for (const article of [...retryArticles, ...(collected.articles || [])]) {
+    if (!article?.id || seenIds.has(article.id)) continue;
+    seenIds.add(article.id);
+    candidates.push(article);
+  }
+
+  const stored = [];
+  let processed = 0;
+  for (const candidate of candidates) {
+    if (processed >= config.maxArticlesPerRun) break;
+    const duplicate = store.findDuplicate(candidate);
+    if (duplicate.duplicate) continue;
+
+    const articleGuard = await recheckLivePriority({
+      ...guardArgs,
+      stage: `article:${candidate.id}`,
+    });
+    if (!articleGuard.allowed) {
+      return pausedTickResult({
+        store,
+        articleStore,
+        stored,
+        processed,
+        reason: articleGuard.reason,
+        stage: `article:${candidate.id}`,
+        collected,
+      });
+    }
+
+    const expensiveGuard = await recheckLivePriority({
+      ...guardArgs,
+      stage: `expensive:${candidate.id}`,
+    });
+    if (!expensiveGuard.allowed) {
+      return pausedTickResult({
+        store,
+        articleStore,
+        stored,
+        processed,
+        reason: expensiveGuard.reason,
+        stage: `expensive:${candidate.id}`,
+        collected,
+      });
+    }
+
+    processed += 1;
+    try {
+      const result = await processOneArticle(candidate, {
+        config,
+        store,
+        retryQueue,
+        log,
+        httpPost,
+      });
+      if (result.status === 'stored') stored.push(result.article);
+    } catch (err) {
+      rememberFailure(store, retryQueue, candidate, err.message);
+      log.error('News article processing failed', { articleId: candidate.id, error: err.message });
+    }
+  }
+
+  const writeGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_write' });
+  if (!writeGuard.allowed) {
+    return pausedTickResult({
+      store,
+      articleStore,
+      stored,
+      processed,
+      reason: writeGuard.reason,
+      stage: 'local_write',
+      collected,
+    });
+  }
+
+  persistCompletedArticles(articleStore, stored);
+
+  const publishGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_publication' });
+  if (!publishGuard.allowed) {
+    return pausedTickResult({
+      store,
+      articleStore,
+      stored,
+      processed,
+      reason: publishGuard.reason,
+      stage: 'local_publication',
+      collected,
+    });
+  }
+
+  const rebuilt = rebuildPublicFeedIfNeeded({
+    config,
+    store,
+    articleStore,
+    existingFeed,
+    sourceUsed: collected.source?.id || existingFeed.articles[0]?.source || null,
+    now,
+    storedCount: stored.length,
+  });
+  const feed = rebuilt.feed;
+  const rewritten = rebuilt.rewritten;
+
+  const deliveryGuard = await recheckLivePriority({ ...guardArgs, stage: 'delivery' });
+  if (!deliveryGuard.allowed) {
+    store.markRun({
+      paused: true,
+      reason: deliveryGuard.reason,
+      stage: 'delivery',
+      sourceUsed: collected.source?.id || null,
+      processed,
+      stored: stored.length,
+      feedCount: Array.isArray(feed?.articles) ? feed.articles.length : existingFeed.articles.length,
+      rewritten,
+      cleaned: rebuilt.cleaned,
+    });
+    return {
+      ok: true,
+      paused: true,
+      reason: deliveryGuard.reason,
+      stage: 'delivery',
+      sourceUsed: collected.source?.id || null,
+      attempts: collected.attempts,
+      processed,
+      stored: stored.length,
+      rewritten,
+      feed,
+      preservedNews: false,
+      github: null,
+      telegram: null,
+      push: null,
+      delivery: null,
+    };
+  }
+
+  const delivery = await maybeDeliver({
+    config,
+    feed,
+    log,
+    githubHttp,
+    telegramHttpPost,
+    messaging,
+    sleepFn,
+    newlyStoredIds: stored.map((article) => article.id),
+    telegramArticles: articleStore.articles,
+    now,
+    beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
+  });
+
+  if (delivery?.paused) {
+    store.markRun({
+      paused: true,
+      reason: delivery.reason,
+      stage: 'delivery',
+      sourceUsed: collected.source?.id || null,
+      processed,
+      stored: stored.length,
+      rewritten,
+    });
+    return {
+      ok: true,
+      paused: true,
+      reason: delivery.reason,
+      stage: 'delivery',
+      sourceUsed: collected.source?.id || null,
+      attempts: collected.attempts,
+      processed,
+      stored: stored.length,
+      rewritten,
+      feed,
+      github: delivery.github || null,
+      telegram: delivery.telegram || null,
+      push: delivery.push || null,
+      delivery,
+    };
+  }
+
+  store.pruneSeen({ maxSeen: config.maxSeenArticles, keepIds: retryQueue.pendingIds() });
+  usageStore.recordTick({
+    stored: stored.length,
+    openaiCalls: stored.filter((article) => article.aiCalled).length,
+  });
+
+  store.markRun({
+    paused: false,
+    sourceUsed: collected.source?.id || null,
+    processed,
+    stored: stored.length,
+    feedCount: Array.isArray(feed?.articles) ? feed.articles.length : existingFeed.articles.length,
+    rewritten,
+    cleaned: rebuilt.cleaned,
+  });
+
+  log.info('News tick complete', {
+    sourceUsed: collected.source?.id || null,
+    processed,
+    stored: stored.length,
+    feedCount: feed?.count ?? existingFeed.articles.length,
+    rewritten,
+    github: delivery?.github?.reason || null,
+    telegramSent: delivery?.telegram?.sent || 0,
+    pushSent: delivery?.push?.sent || 0,
+  });
+
+  return {
+    ok: true,
+    paused: false,
+    sourceUsed: collected.source?.id || null,
+    attempts: collected.attempts,
+    processed,
+    stored: stored.length,
+    rewritten,
+    feed,
+    github: delivery?.github || null,
+    telegram: delivery?.telegram || null,
+    push: delivery?.push || null,
+    delivery,
+  };
+}
+
+function rebuildPublicFeedIfNeeded({
+  config,
+  store,
+  articleStore,
+  existingFeed,
+  sourceUsed,
+  now,
+  storedCount,
+}) {
+  const window = retentionWindow({
+    now,
+    timezone: config.timezone,
+    days: config.retentionDays,
+  });
+  const needsCleanup = store.state.lastCleanupDate !== window.today;
+  const publicIds = new Set((existingFeed.articles || []).map((article) => article.id).filter(Boolean));
+  const unpublishedLocal = (articleStore.articles || []).some(
+    (article) => article?.id && !publicIds.has(article.id)
+  );
+  const shouldRewrite =
+    storedCount > 0 || existingFeed.missing || needsCleanup || unpublishedLocal;
+  if (!shouldRewrite) {
+    return { feed: existingFeed.feed, rewritten: false, cleaned: false };
+  }
+
+  const feed = publishPublicFeed({
+    config,
+    articles: articleStore.articles,
+    sourceUsed,
+    now,
+  });
+  if (needsCleanup) store.markCleanup(window.today);
+  return { feed, rewritten: true, cleaned: needsCleanup };
+}
+
+async function maybeDeliver({
+  config,
+  feed,
+  log,
+  githubHttp,
+  telegramHttpPost,
+  messaging,
+  sleepFn,
+  newlyStoredIds = [],
+  telegramArticles = [],
+  now,
+  beforeOperation,
+}) {
+  const publicArticles = Array.isArray(feed?.articles) ? feed.articles : [];
+  const pendingTelegram = Array.isArray(telegramArticles) ? telegramArticles : [];
+  if (publicArticles.length === 0 && pendingTelegram.length === 0) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'empty_feed',
+      github: { ok: false, skipped: true, reason: 'empty_feed' },
+      telegram: { ok: true, skipped: true, reason: 'empty_feed', sent: 0, failed: 0 },
+      push: { ok: true, skipped: true, reason: 'empty_feed', sent: 0, failed: 0 },
+    };
+  }
+  return deliverNews({
+    config,
+    feed: feed || { feed: 'news', articles: [], count: 0 },
+    log,
+    githubHttp,
+    telegramHttpPost,
+    messaging,
+    sleepFn,
+    newlyStoredIds,
+    telegramArticles: pendingTelegram,
+    now,
+    beforeOperation,
+  });
+}
+
+module.exports = {
+  runNewsTick,
+  processOneArticle,
+  mergeFeedArticles,
+  loadExistingFeed,
+  maybeDeliver,
+  rebuildPublicFeedIfNeeded,
+  isTickInProgress,
+  recheckLivePriority,
+};

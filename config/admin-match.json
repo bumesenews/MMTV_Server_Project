@@ -1,4 +1,97 @@
 {
   "version": 1,
-  "matches": []
+  "generatedAt": "2026-12-24T23:24:46.295+06:30",
+  "timezone": "Asia/Yangon",
+  "matchCount": 1,
+  "matches": [
+    {
+      "matchId": "cong_an_ha_noi_bac_ninh_20261225",
+      "league": "V.League 1 (Vietnam)",
+      "leagueIcon": "https://images.fotmob.com/image_resources/logo/leaguelogo/9088.png",
+      "homeTeam": "Cong An Ha Noi",
+      "awayTeam": "Bac Ninh",
+      "homeTeamId": "614354",
+      "awayTeamId": "1801359",
+      "homeLogo": "https://images.fotmob.com/image_resources/logo/teamlogo/614354.png",
+      "awayLogo": "https://images.fotmob.com/image_resources/logo/teamlogo/1801359.png",
+      "date": "25.12.2026",
+      "time": "6:45 PM",
+      "kickoff": "2026-12-25T18:45:00.000+06:30",
+      "timezone": "Asia/Yangon",
+      "status": "Scheduled",
+      "h2h": null,
+      "fotmobMatchId": "6095814",
+      "leagueId": 9088,
+      "leagueName": "V.League 1 (Vietnam)",
+      "source": "fotmob",
+      "manual": false,
+      "statusLocked": false,
+      "pinned": false,
+      "featured": false,
+      "hasStreams": false,
+      "streamCount": 0,
+      "originalNames": {
+        "fotmob": {
+          "league": "V-League",
+          "country": "VIE",
+          "leagueId": 9088,
+          "homeTeam": "Công An Hà Nội",
+          "awayTeam": "Bac Ninh"
+        }
+      },
+      "sourcePages": {},
+      "streams": [],
+      "streamAttempts": {},
+      "matchUrl": null,
+      "matchUrlStatus": "MATCH_URL_PENDING",
+      "matchUrlAttempts": 0,
+      "lastMatchUrlAttemptAt": null,
+      "matchUrlSource": null,
+      "streamUrl": null,
+      "streamHeaders": null,
+      "streamStatus": "PREPARING_STREAM",
+      "attempts": 0,
+      "validationStatus": null,
+      "validationReason": null,
+      "lastAttemptAt": null,
+      "streamSearch": {
+        "started": false,
+        "stopped": false,
+        "stopTime": null,
+        "slotsDone": {},
+        "sources": {}
+      },
+      "matchUrlSearch": {
+        "slotsDone": {},
+        "sources": {}
+      },
+      "updatedAt": "2026-12-24T16:54:46.294Z"
+    }
+  ],
+  "meta": {
+    "configOrigin": "local",
+    "sources": [
+      "cakhia",
+      "xoilac",
+      "phut",
+      "socolive",
+      "highlight"
+    ],
+    "adminApplied": true,
+    "sync": {
+      "removedExpired": 0,
+      "streamsAdded": 0,
+      "matchesAdded": 1
+    },
+    "liveCount": 0,
+    "scheduledCount": 1,
+    "endedCount": 0,
+    "manualStreamCount": 0,
+    "highlightCount": 0,
+    "channelCount": 0,
+    "checksum": "aa9afe609f065d4e06ad0a92041cd0cd48531192580b0d7a63accba2272bc719",
+    "cachedAt": "2026-12-24T16:51:45.227Z",
+    "feed": "admin-match",
+    "manualStatuses": {}
+  }
 }

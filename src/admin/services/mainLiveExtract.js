@@ -224,27 +224,36 @@ async function extractAndPublishMainLive(ctx, matchId, { actor = 'admin', force 
     };
   }
 
-  let match = current;
-  const results = [];
-  for (const item of due) {
-    ctx.mainLive.markExtractStatus(matchId, { status: 'SEARCHING', error: null, url: item.entry.url });
-    const extraction = await extractMainLiveStreams({
-      pipeline: ctx.pipeline,
-      matchUrl: item.entry.url,
-      sourceName: item.entry.source,
-    });
-    extraction.matchUrl = item.entry.url;
-    match = ctx.mainLive.applyExtractResult(matchId, extraction);
-    results.push(extraction);
+  if (typeof ctx.pipeline?._beginMainLiveExtract === 'function') {
+    ctx.pipeline._beginMainLiveExtract();
   }
-  const published = await ctx.publish.publishMainLive({ actor });
-  const extraction = {
-    ok: results.some((item) => item.ok),
-    streams: results.flatMap((item) => item.streams || []),
-    urls: due.map((item) => item.entry.url),
-    error: results.every((item) => item.ok) ? null : results.find((item) => !item.ok)?.error || null,
-  };
-  return { match, extraction, published };
+  try {
+    let match = current;
+    const results = [];
+    for (const item of due) {
+      ctx.mainLive.markExtractStatus(matchId, { status: 'SEARCHING', error: null, url: item.entry.url });
+      const extraction = await extractMainLiveStreams({
+        pipeline: ctx.pipeline,
+        matchUrl: item.entry.url,
+        sourceName: item.entry.source,
+      });
+      extraction.matchUrl = item.entry.url;
+      match = ctx.mainLive.applyExtractResult(matchId, extraction);
+      results.push(extraction);
+    }
+    const published = await ctx.publish.publishMainLive({ actor });
+    const extraction = {
+      ok: results.some((item) => item.ok),
+      streams: results.flatMap((item) => item.streams || []),
+      urls: due.map((item) => item.entry.url),
+      error: results.every((item) => item.ok) ? null : results.find((item) => !item.ok)?.error || null,
+    };
+    return { match, extraction, published };
+  } finally {
+    if (typeof ctx.pipeline?._endMainLiveExtract === 'function') {
+      ctx.pipeline._endMainLiveExtract();
+    }
+  }
 }
 
 module.exports = {

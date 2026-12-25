@@ -1,37 +1,12 @@
 const express = require('express');
 const { getCheckIntervalMinutes } = require('../utils/time');
+const { buildLiveHealthSnapshot } = require('../services/liveHealthSnapshot');
 
 function createApiRouter({ pipeline, cache, requireApiKey }) {
   const router = express.Router();
 
   router.get('/health', (_req, res) => {
-    const diag =
-      typeof pipeline.getRuntimeDiagnostics === 'function'
-        ? pipeline.getRuntimeDiagnostics()
-        : null;
-    res.json({
-      ok: true,
-      service: 'football-live-streaming-backend',
-      timezone: 'Asia/Yangon',
-      lastRun: pipeline.lastRun,
-      lastHighlightRun: pipeline.lastHighlightRun,
-      lastTipsRun: pipeline.lastTipsRun,
-      running: pipeline.running,
-      highlightRunning: pipeline.highlightRunning,
-      tipsRunning: pipeline.tipsRunning,
-      ...(diag
-        ? {
-            locks: diag.locks,
-            pending: diag.pending,
-            lastDiscoveryAt: diag.lastDiscoveryAt,
-            lastDiscoverySummary: diag.lastDiscoverySummary,
-            lastExtractAt: diag.lastExtractAt,
-            lastExtractSummary: diag.lastExtractSummary,
-            memoryMb: diag.memoryMb,
-            uptimeSec: diag.uptimeSec,
-          }
-        : {}),
-    });
+    res.json(buildLiveHealthSnapshot(pipeline));
   });
 
   router.post('/pipeline/highlights', async (req, res) => {

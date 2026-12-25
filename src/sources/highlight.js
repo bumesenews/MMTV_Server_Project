@@ -1127,6 +1127,40 @@ class HighlightSource {
     return { ...item, embedUrl: embedUrl || null, m3u8: m3u8 || null };
   }
 
+  /**
+   * Re-fetch playback for one stored highlight by visiting its original page.
+   * Always ignores the cached m3u8 so a dead signed URL can be replaced.
+   */
+  async refreshPlayback(item) {
+    const sourceItem = {
+      ...(item || {}),
+      url: item?.url || null,
+      embedUrl: item?.embedUrl || item?.embed_url || null,
+      m3u8: null,
+    };
+    if (!sourceItem.url) {
+      return { ...sourceItem, m3u8: null, error: 'missing_source_url' };
+    }
+    const enriched = await this.enrichHighlight(sourceItem);
+    const media = isDirectMediaUrl(enriched.m3u8);
+    let referer = enriched.embedUrl || enriched.url || this.baseUrl;
+    if (/okcdn\.ru|vkuser\.net/i.test(media || '')) referer = 'https://ok.ru/';
+    else if (/streamable\.com/i.test(media || '')) referer = enriched.embedUrl || 'https://streamable.com/';
+    else if (/wasabisys\.com|sportits\.com/i.test(media || '')) referer = enriched.url || this.baseUrl;
+    return {
+      ...enriched,
+      embedUrl: enriched.embedUrl || null,
+      embed_url: enriched.embedUrl || null,
+      m3u8: media || null,
+      headers: media
+        ? {
+            'User-Agent': process.env.USER_AGENT || DEFAULT_UA,
+            Referer: referer,
+          }
+        : null,
+    };
+  }
+
   async findM3u8FromEmbed(embedUrl) {
     // 1) axios first
     try {

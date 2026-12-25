@@ -320,6 +320,7 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
   assert('TZ Asia/Yangon', ZONE === 'Asia/Yangon');
   assert('Matches */5', DEFAULT_CRONS.PIPELINE_CRON === '*/5 * * * *');
   assert('Highlights 05:00 and 08:00', DEFAULT_CRONS.HIGHLIGHT_CRON === '0 5,8 * * *');
+  assert('Highlight playback 06:00, 12:00, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '0 6,12,16 * * *');
   assert('Results 06:00 and 10:00', DEFAULT_CRONS.RESULTS_CRON === '0 6,10 * * *');
   assert('Tips 07:00 and 11:00', DEFAULT_CRONS.TIPS_CRON === '0 7,11 * * *');
   assert('STREAM_EXTRACT_LEAD_MIN 30', STREAM_EXTRACT_LEAD_MIN === 30);

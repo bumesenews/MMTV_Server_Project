@@ -371,6 +371,22 @@
     ]);
     const results = resultsResult.results || null;
     const resultsError = resultsResult.error || null;
+    const fixtureCounts = d.fixtureCounts || {};
+    const fixtureLabel = {
+      auto: 'Auto: FotMob, then ESPN, then Socolive',
+      fotmob: 'FotMob first, then ESPN, then Socolive',
+      espn: 'ESPN first, then FotMob, then Socolive',
+    };
+    const fixtureHelp = {
+      auto: 'FotMob is first. If its API is blocked, league pages are scraped. ESPN is the official backup, with scoreboard pages if that API is unavailable. Socolive is used only when both official sources list no today/tomorrow matches.',
+      fotmob: 'FotMob is tried first, with league-page scraping if the API is blocked. ESPN is next. Socolive is used only when both official sources list no today/tomorrow matches.',
+      espn: 'ESPN is tried first, with scoreboard scraping if the API is unavailable. FotMob is next. Socolive is used only when both official sources list no today/tomorrow matches.',
+    };
+    const fixtureChain =
+      d.fixtureSource === 'espn'
+        ? ['espn', 'fotmob', 'socolive']
+        : ['fotmob', 'espn', 'socolive'];
+    const fixtureChainLabel = { fotmob: 'FotMob', espn: 'ESPN', socolive: 'Socolive' };
     pageEl.innerHTML = `
       <div class="cards">
         ${card('Total Matches', d.totalMatches)}
@@ -379,6 +395,17 @@
         ${card('Manual Streams', d.manualStreams)}
         ${card('Active Sources', d.activeSources)}
         ${card('Failed Sources', d.failedSources)}
+      </div>
+      <div class="panel">
+        <h3>Fixtures</h3>
+        <p>Mode: <strong>${esc(fixtureLabel[d.fixtureSource] || d.fixtureSource || 'auto')}</strong></p>
+        <p>Current feed: ${d.activeFixtureSource
+          ? `<span class="badge ${esc(d.activeFixtureSource)}">${esc(d.activeFixtureSource)}</span>`
+          : '<span class="muted">No fixtures in the current feed</span>'}</p>
+        <div class="fixture-chain">
+          ${fixtureChain.map((name, index) => `${index ? '<span class="arrow">→</span>' : ''}<span class="badge ${esc(name)}">${esc(fixtureChainLabel[name])} ${esc(String(fixtureCounts[name] || 0))}</span>`).join('')}
+        </div>
+        <p class="muted">${esc(fixtureHelp[d.fixtureSource] || fixtureHelp.auto)}</p>
       </div>
       <div class="grid-2">
         <div class="panel">
@@ -1148,7 +1175,7 @@
     pageEl.innerHTML = `
       <div class="panel">
         <p class="muted">Live <code>admin-match.json</code> feed (${esc(String(matchData.matchCount ?? state.matches.length))} matches) · generated ${esc(matchData.generatedAt || '—')} · ${esc(matchData.timezone || 'Asia/Yangon')}</p>
-        <p class="muted">Fixtures come from the scraper. Add a Match URL on a row, or use Manual Streams for m3u8.</p>
+        <p class="muted">Fixtures come from FotMob, then ESPN, then Socolive only when both official sources list none. Each row shows that source. Add a Match URL on a row, or use Manual Streams for m3u8.</p>
       </div>
       <div class="panel">
         <div class="table-wrap">
@@ -1163,7 +1190,7 @@
                 <tr data-id="${esc(m.matchId)}">
                   <td>
                     <strong>${esc(m.homeTeam)} vs ${esc(m.awayTeam)}</strong>
-                    <div class="muted" style="font-size:0.75rem">${esc(m.matchId)}${m.isManual || m.manual ? ' · manual' : ''}</div>
+                    <div class="muted" style="font-size:0.75rem">${esc(m.matchId)}${m.isManual || m.manual ? ' · manual' : ''}${m.source ? ` · <span class="badge ${esc(String(m.source).toLowerCase())}">${esc(m.source)}</span>` : ''}</div>
                   </td>
                   <td>${esc(m.league || '')}${m.leagueIcon ? `<div><img src="${esc(m.leagueIcon)}" alt="" style="height:18px;margin-top:4px" /></div>` : ''}</td>
                   <td>${esc(m.date || '')} ${esc(m.time || '')}</td>
@@ -1696,6 +1723,7 @@
       </div>
       <div class="panel">
         <h3>Leagues</h3>
+        <p class="muted">Disabled leagues are removed from the published fixture feed. Championship, EFL Cup, and Liga Portugal are included in the allow-list.</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Icon</th><th>League</th><th>Status</th><th></th></tr></thead>
@@ -1844,7 +1872,39 @@
     setTitle('Source Management');
     const data = await api('/sources');
     state.sourcesConfig = data.config;
+    const fixtureSource = data.config?.fixtureSource || 'auto';
+    const fixtureRows = [
+      { name: 'fotmob', role: 'Primary fixtures. API first, league pages if the API is blocked.' },
+      { name: 'espn', role: 'Official backup. Site API first, scoreboard pages if the API is unavailable.' },
+      { name: 'socolive', role: 'Streaming source. Also used for fixtures only when FotMob and ESPN list none.' },
+    ];
     pageEl.innerHTML = `
+      <div class="panel">
+        <h3>Fixture sources</h3>
+        <p class="muted">Choose which official source is tried first. Socolive stays a last fallback when both official sources list no today/tomorrow matches.</p>
+        <form id="fixture-source-form" class="row" style="align-items:end;gap:0.6rem;flex-wrap:wrap">
+          <label style="min-width:220px">Fixture mode
+            <select name="fixtureSource">
+              <option value="auto"${fixtureSource === 'auto' ? ' selected' : ''}>Auto — FotMob, then ESPN</option>
+              <option value="fotmob"${fixtureSource === 'fotmob' ? ' selected' : ''}>FotMob first</option>
+              <option value="espn"${fixtureSource === 'espn' ? ' selected' : ''}>ESPN first</option>
+            </select>
+          </label>
+          <button type="submit">Save fixture mode</button>
+        </form>
+        <div class="table-wrap" style="margin-top:1rem">
+          <table>
+            <thead><tr><th>Source</th><th>Role</th></tr></thead>
+            <tbody>
+              ${fixtureRows.map((row) => `
+                <tr>
+                  <td><span class="badge ${esc(row.name)}">${esc(row.name)}</span></td>
+                  <td class="muted">${esc(row.role)}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
       <div class="panel">
         <h3>Streaming sources</h3>
         <div class="table-wrap">
@@ -1865,6 +1925,20 @@
         </div>
         <p class="muted">Config origin: ${esc(data.configOrigin || 'n/a')}</p>
       </div>`;
+    $('#fixture-source-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fixtureSource = new FormData(e.target).get('fixtureSource');
+      try {
+        await api('/sources/fixture-source', {
+          method: 'PATCH',
+          body: JSON.stringify({ fixtureSource }),
+        });
+        toast('Fixture mode saved');
+        renderSources();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
     pageEl.querySelectorAll('button[data-src]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
@@ -1891,6 +1965,7 @@
       <div class="panel">
         <h3>Edit sources.json (domains, selectors, mirrors)</h3>
         <p class="muted">Changes save to local config and GitHub (when configured). No AWS code deploy needed.</p>
+        <p class="muted">Fixture mode is <code>fixtureSource</code>: <code>auto</code>, <code>fotmob</code>, or <code>espn</code>. If both official sources list no matches, Socolive can fill the feed.</p>
         ${emptyRemote || data.remoteError ? `<p class="error">GitHub sources.json is empty${data.remoteError ? ` (${esc(data.remoteError)})` : ''}. Showing local config — push it to GitHub to repair the remote file.</p>` : ''}
         <textarea id="config-json" rows="22" style="width:100%;font-family:ui-monospace,monospace;font-size:0.82rem">${esc(json)}</textarea>
         <div class="row" style="margin-top:0.8rem">

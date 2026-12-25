@@ -16,6 +16,14 @@ const {
   buildH2hFromEspnSummary,
   reorientH2h,
 } = require('../utils/fotmobH2h');
+const { runExclusivePuppeteerTask } = require('../browser/puppeteerManager');
+const {
+  sleep,
+  espnScoreboardUrl,
+  espnScoreboardReady,
+  apiEventFromScraped,
+  parseEspnScoreboardHtml,
+} = require('./espnSiteScrape');
 
 /**
  * ESPN scoreboard fixtures. The scoreboard URL and league list come from the
@@ -182,23 +190,67 @@ async function mapLimit(items, limit, fn) {
 }
 
 class EspnSource {
-  constructor({ config, normalizer } = {}) {
+  constructor({ config, normalizer, browserManager } = {}) {
     this.name = 'espn';
     this.normalizer = normalizer;
+    this.browser = browserManager || null;
+    this._ownedBrowser = null;
     this.settings = resolveEspnSettings(config);
+    const userAgent =
+      process.env.USER_AGENT ||
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
     this.client = axios.create({
       timeout: 15000,
       headers: {
-        'User-Agent':
-          process.env.USER_AGENT ||
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'User-Agent': userAgent,
         Accept: 'application/json',
+      },
+    });
+    this.htmlClient = axios.create({
+      timeout: 20000,
+      maxRedirects: 5,
+      maxContentLength: 5_000_000,
+      maxBodyLength: 5_000_000,
+      headers: {
+        'User-Agent': userAgent,
+        Accept: 'text/html,application/xhtml+xml',
       },
     });
   }
 
   dateKeys() {
     return [todayYangon().toFormat('yyyyMMdd'), tomorrowYangon().toFormat('yyyyMMdd')];
+  }
+
+  scrapeDateKeys() {
+    const today = todayYangon();
+    return [
+      today.minus({ days: 1 }).toFormat('yyyyMMdd'),
+      today.toFormat('yyyyMMdd'),
+      today.plus({ days: 1 }).toFormat('yyyyMMdd'),
+    ];
+  }
+
+  leagueBySlug() {
+    const map = new Map();
+    for (const league of this.settings.leagues) {
+      map.set(String(league.slug || '').toLowerCase(), league);
+    }
+    return map;
+  }
+
+  fixturesFromScrapedGroups(groups) {
+    const bySlug = this.leagueBySlug();
+    const fixtures = [];
+    for (const group of groups || []) {
+      const league = bySlug.get(String(group.slug || '').toLowerCase());
+      if (!league) continue;
+      const data = {
+        events: (group.events || []).map(apiEventFromScraped),
+      };
+      fixtures.push(...fixturesFromScoreboard(data, league, this.normalizer));
+    }
+    return fixtures;
   }
 
   async fetchJob({ dateKey, league }) {
@@ -264,6 +316,156 @@ class EspnSource {
     return list;
   }
 
+  async getBrowser() {
+    if (this.browser) return this.browser;
+    if (!this._ownedBrowser) {
+      const { PuppeteerManager } = require('../browser/puppeteerManager');
+      this._ownedBrowser = new PuppeteerManager();
+    }
+    return this._ownedBrowser;
+  }
+
+  async closeOwnedBrowser() {
+    if (!this._ownedBrowser) return;
+    await this._ownedBrowser.close().catch(() => {});
+    this._ownedBrowser = null;
+  }
+
+  async fetchScoreboardHtmlAxios(url) {
+    const res = await this.htmlClient.get(url, {
+      validateStatus: (status) => status < 500,
+      responseType: 'text',
+    });
+    const html = typeof res.data === 'string' ? res.data : '';
+    if (res.status >= 400 || !espnScoreboardReady(html)) {
+      const err = new Error(`ESPN scoreboard HTML blocked (HTTP ${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return html;
+  }
+
+  async fetchScoreboardHtmlBrowser(url) {
+    const browser = await this.getBrowser();
+    return runExclusivePuppeteerTask(async () => {
+      const page = await browser.newPage();
+      try {
+        await page.goto(url, {
+          waitUntil: 'domcontentloaded',
+          timeout: browser.timeout || 45000,
+        });
+        const deadline = Date.now() + 30000;
+        let lastHtml = '';
+        while (Date.now() < deadline) {
+          try {
+            lastHtml = await page.content();
+            if (espnScoreboardReady(lastHtml)) return lastHtml;
+          } catch (err) {
+            if (!/execution context was destroyed|navigation/i.test(String(err.message || ''))) {
+              throw err;
+            }
+          }
+          await sleep(1000);
+        }
+        if (espnScoreboardReady(lastHtml)) return lastHtml;
+        throw new Error('ESPN scoreboard page did not render fixture data');
+      } finally {
+        await browser.safeClosePage(page);
+      }
+    });
+  }
+
+  async fetchScoreboardHtml(url) {
+    try {
+      return await this.fetchScoreboardHtmlAxios(url);
+    } catch (err) {
+      logger.warn('ESPN scoreboard HTML axios blocked, trying browser', {
+        url,
+        error: err.message,
+      });
+    }
+    return this.fetchScoreboardHtmlBrowser(url);
+  }
+
+  async scrapeScoreboardDate(dateKey) {
+    const allUrl = espnScoreboardUrl(dateKey);
+    let lastError = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const html = await this.fetchScoreboardHtml(allUrl);
+        const parsed = parseEspnScoreboardHtml(html);
+        if (!parsed.ok) throw new Error('ESPN scoreboard HTML had no fixture payload');
+        const fixtures = this.fixturesFromScrapedGroups(parsed.groups);
+        logger.info('ESPN site scoreboard scraped', {
+          dateKey,
+          groups: parsed.groups.length,
+          kept: fixtures.length,
+        });
+        return { ok: true, fixtures };
+      } catch (err) {
+        lastError = err;
+        logger.warn('ESPN all-soccer scoreboard scrape failed', {
+          dateKey,
+          attempt,
+          error: err.message,
+        });
+      }
+    }
+    logger.warn('ESPN all-soccer scoreboard scrape failed, trying league pages', {
+      dateKey,
+      error: lastError?.message,
+    });
+
+    const fixtures = [];
+    let ok = 0;
+    for (const league of this.settings.leagues) {
+      const url = espnScoreboardUrl(dateKey, league.slug);
+      try {
+        const html = await this.fetchScoreboardHtml(url);
+        const parsed = parseEspnScoreboardHtml(html);
+        if (!parsed.ok) throw new Error('ESPN league scoreboard HTML had no fixture payload');
+        const groups = parsed.groups.map((group) => ({
+          ...group,
+          slug: group.slug || league.slug,
+        }));
+        fixtures.push(...this.fixturesFromScrapedGroups(groups));
+        ok += 1;
+      } catch (leagueErr) {
+        logger.warn('ESPN league scoreboard scrape failed', {
+          dateKey,
+          league: league.slug,
+          error: leagueErr.message,
+        });
+      }
+    }
+    if (!ok) {
+      return { ok: false, fixtures: [], error: `ESPN site scrape failed for ${dateKey}` };
+    }
+    return { ok: true, fixtures };
+  }
+
+  async scrapeSiteFixtures() {
+    const fixtures = [];
+    let failed = 0;
+    for (const dateKey of this.scrapeDateKeys()) {
+      const result = await this.scrapeScoreboardDate(dateKey);
+      if (!result.ok) {
+        failed += 1;
+        continue;
+      }
+      fixtures.push(...result.fixtures);
+    }
+    if (failed === this.scrapeDateKeys().length) {
+      throw new Error('ESPN site scrape failed for every date');
+    }
+    logger.info('ESPN site scrape complete', {
+      dates: this.scrapeDateKeys().length,
+      failed,
+      count: fixtures.length,
+    });
+    return fixtures;
+  }
+
   async collectFixtures() {
     logEvent(events.SCRAPER_START, 'ESPN fallback fixture scrape start', { source: this.name });
     const jobs = [];
@@ -271,30 +473,52 @@ class EspnSource {
       for (const league of this.settings.leagues) jobs.push({ dateKey, league });
     }
 
-    const results = await mapLimit(jobs, 4, (job) => this.fetchJob(job));
-    const byId = new Map();
-    let failed = 0;
-    for (const result of results) {
-      if (result?.error) {
-        failed += 1;
-        continue;
+    try {
+      const results = await mapLimit(jobs, 4, (job) => this.fetchJob(job));
+      const byId = new Map();
+      let failed = 0;
+      for (const result of results) {
+        if (result?.error) {
+          failed += 1;
+          continue;
+        }
+        for (const fixture of result?.fixtures || []) {
+          if (!byId.has(fixture.matchId)) byId.set(fixture.matchId, fixture);
+        }
       }
-      for (const fixture of result?.fixtures || []) {
-        if (!byId.has(fixture.matchId)) byId.set(fixture.matchId, fixture);
-      }
-    }
 
-    const fixtures = [...byId.values()];
-    logger.info('ESPN fallback fixtures found', {
-      count: fixtures.length,
-      failed,
-      requests: jobs.length,
-    });
-    if (!fixtures.length && failed === jobs.length) {
-      throw new Error('ESPN scoreboard failed for every league');
+      let scrapeFailed = false;
+      if (failed > 0) {
+        logger.warn('ESPN scoreboard API unavailable — scraping the ESPN site', {
+          failed,
+          requests: jobs.length,
+        });
+        try {
+          const scraped = await this.scrapeSiteFixtures();
+          for (const fixture of scraped) {
+            if (!byId.has(fixture.matchId)) byId.set(fixture.matchId, fixture);
+          }
+        } catch (err) {
+          scrapeFailed = true;
+          logger.warn('ESPN site scrape failed', { error: err.message });
+        }
+      }
+
+      const fixtures = [...byId.values()];
+      logger.info('ESPN fallback fixtures found', {
+        count: fixtures.length,
+        failed,
+        requests: jobs.length,
+        scraped: failed > 0 && !scrapeFailed,
+      });
+      if (!fixtures.length && failed === jobs.length && scrapeFailed) {
+        throw new Error('ESPN scoreboard failed for every league');
+      }
+      await this.enrichFixturesWithH2h(fixtures);
+      return fixtures;
+    } finally {
+      await this.closeOwnedBrowser();
     }
-    await this.enrichFixturesWithH2h(fixtures);
-    return fixtures;
   }
 }
 

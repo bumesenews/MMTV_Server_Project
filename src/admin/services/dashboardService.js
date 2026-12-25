@@ -1,4 +1,36 @@
+const fs = require('fs');
+const path = require('path');
 const { isRetiredSourceName } = require('./sourceAdminService');
+
+function readFixtureSource() {
+  try {
+    const file = path.resolve(process.cwd(), process.env.LOCAL_CONFIG_DIR || './config', 'sources.json');
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const value = String(doc.fixtureSource || 'auto').trim().toLowerCase();
+    return ['auto', 'fotmob', 'espn'].includes(value) ? value : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function matchFixtureSource(match) {
+  const source = String(match?.source || '').trim().toLowerCase();
+  if (source === 'fotmob' || source === 'espn' || source === 'socolive') return source;
+  if (match?.socoliveId || match?.originalNames?.socolive) return 'socolive';
+  if (match?.espnId || match?.originalNames?.espn) return 'espn';
+  if (match?.fotmobMatchId || match?.originalNames?.fotmob) return 'fotmob';
+  return source;
+}
+
+function fixtureSourceCounts(matches = []) {
+  const counts = { fotmob: 0, espn: 0, socolive: 0, other: 0 };
+  for (const match of matches) {
+    const source = matchFixtureSource(match);
+    if (source === 'fotmob' || source === 'espn' || source === 'socolive') counts[source] += 1;
+    else if (source) counts.other += 1;
+  }
+  return counts;
+}
 
 class DashboardService {
   constructor({
@@ -23,9 +55,10 @@ class DashboardService {
         ? this.cache.getDelivery('matches')
         : null;
     const current = this.cache.getCurrent();
-    const payload =
-      delivery && Array.isArray(delivery.matches) ? delivery : current;
-    const matches = payload?.matches || [];
+    const currentMatches = Array.isArray(current?.matches) ? current.matches : [];
+    const deliveryMatches = Array.isArray(delivery?.matches) ? delivery.matches : [];
+    const payload = currentMatches.length ? current : delivery;
+    const matches = currentMatches.length ? currentMatches : deliveryMatches;
     const overrideMap = this.overrides.all();
     const matchFailures = collectSourceFailuresFromMatches(matches);
 
@@ -60,8 +93,21 @@ class DashboardService {
       (s) => s.lastError || s.failedMatchCount > 0
     );
 
+    const fixtureCounts = fixtureSourceCounts(matches);
+    const activeFixtureSource =
+      fixtureCounts.fotmob > 0
+        ? 'fotmob'
+        : fixtureCounts.espn > 0
+          ? 'espn'
+          : fixtureCounts.socolive > 0
+            ? 'socolive'
+            : null;
+
     return {
       totalMatches: matches.length,
+      fixtureSource: readFixtureSource(),
+      activeFixtureSource,
+      fixtureCounts,
       liveMatches: matches.filter((m) => m.status === 'LIVE').length,
       scheduledMatches: matches.filter((m) => m.status === 'Scheduled').length,
       endedMatches: matches.filter((m) => m.status === 'END').length,

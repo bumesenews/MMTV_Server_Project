@@ -49,6 +49,9 @@ function markPlaybackChecked(meta = {}, when = new Date()) {
       lastCheckedAt: (when instanceof Date ? when : new Date(when)).toISOString(),
       removed: Number(meta.removed) || 0,
       kept: Number(meta.kept) || 0,
+      recovered: Number(meta.recovered) || 0,
+      unavailable: Number(meta.unavailable) || 0,
+      slot: meta.slot || prev.slot || null,
     },
     file
   );

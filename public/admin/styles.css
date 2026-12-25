@@ -93,6 +93,11 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 .badge.preparing { color: #5a3d00; background: #ffe6a8; border-color: #f0c14b; }
 .badge.manual { color: #062; background: #b8f0d4; border-color: #7ad7ad; }
 .badge.off { opacity: 0.6; }
+.badge.fotmob { color: #d7ecff; background: #1d4f78; border-color: #3d7eae; }
+.badge.espn { color: #fff4d6; background: #7a4b12; border-color: #c48a2a; }
+.badge.socolive { color: #e8fff4; background: #1b5c45; border-color: #2f9a72; }
+.fixture-chain { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin: 0.4rem 0 0.8rem; }
+.fixture-chain span.arrow { color: var(--muted); }
 .nav-badge {
   display: inline-block; min-width: 1.1rem; margin-left: 0.35rem;
   padding: 0 0.35rem; border-radius: 999px; background: var(--warn); color: #1a1400;

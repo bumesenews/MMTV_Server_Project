@@ -1,5 +1,5 @@
 /**
- * Highlight playback check: every 2 days, drop videos that cannot play.
+ * Highlight playback probe helpers: keep playable rows, flag dead playlists.
  * Run: node scripts/testHighlightPlayback.js
  */
 const { VALIDATION_STATE } = require('../src/services/streamValidator');

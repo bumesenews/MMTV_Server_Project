@@ -1,0 +1,50 @@
+const path = require('path');
+
+const STAGING_ROOT = process.env.NEWS_STAGING_ROOT || '/home/ubuntu/football-news-staging';
+
+module.exports = {
+  apps: [
+    {
+      name: 'football-news-staging',
+      script: 'src/news/index.js',
+      cwd: STAGING_ROOT,
+      instances: 1,
+      exec_mode: 'fork',
+      watch: false,
+      max_memory_restart: '120M',
+      node_args: '--max-old-space-size=80',
+      env: {
+        NODE_ENV: 'production',
+        TZ: 'Asia/Yangon',
+        NEWS_DATA_DIR: path.join(STAGING_ROOT, 'data', 'news-staging'),
+        NEWS_CRON: '20 6,9,12,15 * * *',
+        NEWS_PEAK_START_HOUR: '16',
+        NEWS_PEAK_END_HOUR: '6',
+        NEWS_HTTP_TIMEOUT_MS: '15000',
+        NEWS_AI_TIMEOUT_MS: '30000',
+        NEWS_MAX_ARTICLES_PER_RUN: '3',
+        NEWS_MAX_FEED_ARTICLES: '40',
+        NEWS_RETENTION_DAYS: '3',
+        NEWS_MIN_FREE_RAM_MB: '120',
+        NEWS_MAX_RAM_USED_PCT: '80',
+        NEWS_STREAMING_MEMORY_MB: '280',
+        NEWS_HEALTH_URL: 'http://127.0.0.1:3000/api/health',
+        NEWS_AI_REWRITE_ENABLED: 'false',
+        NEWS_TELEGRAM_ENABLED: 'false',
+        NEWS_GITHUB_ENABLED: 'false',
+        NEWS_FCM_ENABLED: 'false',
+        NEWS_PUSH_ENABLED: 'false',
+        NEWS_FCM_TOPIC: 'news',
+        OPENAI_MODEL: 'gpt-4o-mini',
+      },
+      error_file: path.join(STAGING_ROOT, 'logs', 'football-news-staging-pm2-error.log'),
+      out_file: path.join(STAGING_ROOT, 'logs', 'football-news-staging-pm2-out.log'),
+      merge_logs: true,
+      time: true,
+      kill_timeout: 8000,
+      autorestart: true,
+      max_restarts: 10,
+      restart_delay: 15000,
+    },
+  ],
+};

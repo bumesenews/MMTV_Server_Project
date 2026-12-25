@@ -35,10 +35,12 @@ async function main() {
       api: { matches: 'https://www.fotmob.com/api/data/matches' },
     };
   const espnCfg = loader.getSourceConfig(config.sources, 'espn') || {};
+  const socoliveCfg = loader.getSourceConfig(config.sources, 'socolive') || {};
 
   const fixtures = await new FixtureService({
     config: fotmobCfg,
     espnConfig: espnCfg,
+    socoliveConfig: socoliveCfg,
     fixtureSource: config.sources?.fixtureSource,
     normalizer,
   }).collect();

@@ -20,6 +20,12 @@ const {
   buildH2hFromMatchDetails,
   reorientH2h,
 } = require('../utils/fotmobH2h');
+const {
+  leagueFixtureUrl,
+  parseLeagueFixtureHtml,
+  pagesForAllowedLeagues,
+  mapLimit,
+} = require('./fotmobLeagueScrape');
 
 /**
  * FotMob fixture source ONLY — never collect streaming URLs here.
@@ -36,6 +42,15 @@ class FotMobSource {
         Accept: 'application/json,text/plain,*/*',
         'Accept-Language': 'en-US,en;q=0.9',
         ...(this.config.headers || {}),
+      },
+    });
+    this.htmlClient = axios.create({
+      timeout: 20000,
+      headers: {
+        'User-Agent': process.env.USER_AGENT || DEFAULT_UA,
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Referer: 'https://www.fotmob.com/',
       },
     });
     /** @type {Map<string, Promise<object|null>>} per-run H2H cache (pair key → base payload) */
@@ -350,9 +365,7 @@ class FotMobSource {
       match?.away?.name ||
       '';
 
-    const homeTeam = this.normalizer.normalizeTeam(homeRaw);
-    const awayTeam = this.normalizer.normalizeTeam(awayRaw);
-    if (!homeTeam || !awayTeam) return null;
+    if (!cleanText(homeRaw) || !cleanText(awayRaw)) return null;
 
     let kickoff = null;
     if (match?.status?.utcTime) {
@@ -370,6 +383,10 @@ class FotMobSource {
     }
 
     if (!kickoff || !isTodayOrTomorrow(kickoff)) return null;
+
+    const homeTeam = this.normalizer.normalizeTeam(homeRaw);
+    const awayTeam = this.normalizer.normalizeTeam(awayRaw);
+    if (!homeTeam || !awayTeam) return null;
 
     const statusReason = match?.status?.reason?.short || match?.status?.reason?.long || '';
     const started = Boolean(match?.status?.started);
@@ -417,10 +434,81 @@ class FotMobSource {
     };
   }
 
+  async fetchLeagueFixtureHtml(pageId) {
+    const url = leagueFixtureUrl(this.domains[0], pageId);
+    const res = await this.htmlClient.get(url, {
+      validateStatus: (status) => status < 500,
+      maxRedirects: 5,
+    });
+    if (res.status >= 400) {
+      throw new Error(`Request failed with status code ${res.status}`);
+    }
+    const html = String(res.data || '');
+    if (!html) throw new Error('Empty FotMob league page');
+    return html;
+  }
+
+  /**
+   * Scrape allow-listed FotMob league fixture pages.
+   * Used when the matches API is blocked or incomplete.
+   */
+  async scrapeLeagueFixtures() {
+    const pages = pagesForAllowedLeagues(this.normalizer?.allowedLeagues);
+    const concurrency = Math.max(
+      1,
+      Math.min(3, Number(process.env.FOTMOB_LEAGUE_SCRAPE_CONCURRENCY || 2))
+    );
+    const results = await mapLimit(pages, concurrency, async (page) => {
+      try {
+        const html = await this.fetchLeagueFixtureHtml(page.pageId);
+        const parsed = parseLeagueFixtureHtml(html);
+        const fixtures = [];
+        for (const match of parsed.matches) {
+          const fixture = this.parseMatch(
+            match,
+            page.standardName,
+            parsed.name || page.name,
+            null,
+            parsed.country || page.country,
+            parsed.pageId || page.pageId
+          );
+          if (fixture) fixtures.push(fixture);
+        }
+        logger.info('FotMob league page scraped', {
+          pageId: page.pageId,
+          league: page.standardName,
+          parsed: parsed.matches.length,
+          kept: fixtures.length,
+        });
+        return { ok: true, fixtures };
+      } catch (err) {
+        logger.warn('FotMob league page scrape failed', {
+          pageId: page.pageId,
+          league: page.standardName,
+          error: err.message,
+        });
+        return { ok: false, fixtures: [], error: err.message };
+      }
+    });
+
+    const fixtures = results.flatMap((row) => row?.fixtures || []);
+    const failed = results.filter((row) => !row?.ok).length;
+    if (!results.length || failed === results.length) {
+      throw new Error('FotMob league page scrape failed for every allow-listed league');
+    }
+    logger.info('FotMob league page scrape complete', {
+      pages: pages.length,
+      failed,
+      count: fixtures.length,
+    });
+    return fixtures;
+  }
+
   async collectFixtures() {
     logEvent(events.SCRAPER_START, 'FotMob fixture scrape start', { source: this.name });
     const all = [];
     const errors = [];
+    let apiFailed = false;
 
     for (const dateKey of this.dateKeys()) {
       try {
@@ -429,10 +517,29 @@ class FotMobSource {
         all.push(...fixtures);
         logger.info('FotMob date collected', { dateKey, count: fixtures.length });
       } catch (err) {
+        apiFailed = true;
         errors.push({ dateKey, error: err.message });
         logEvent(events.SCRAPER_ERROR, 'FotMob date fetch failed', {
           source: this.name,
           dateKey,
+          error: err.message,
+        });
+      }
+    }
+
+    let scrapeFailed = false;
+    if (apiFailed) {
+      logger.warn('FotMob matches API unavailable — scraping league fixture pages', {
+        errors: errors.map((row) => row.error),
+      });
+      try {
+        const scraped = await this.scrapeLeagueFixtures();
+        all.push(...scraped);
+      } catch (err) {
+        scrapeFailed = true;
+        errors.push({ dateKey: 'league-pages', error: err.message });
+        logEvent(events.SCRAPER_ERROR, 'FotMob league page scrape failed', {
+          source: this.name,
           error: err.message,
         });
       }
@@ -456,7 +563,10 @@ class FotMobSource {
       at: nowYangon().toISO(),
     });
 
-    if (!fixtures.length && errors.length) {
+    if (!fixtures.length && apiFailed && scrapeFailed) {
+      throw new Error(`FotMob failed for all dates: ${errors.map((e) => e.error).join('; ')}`);
+    }
+    if (!fixtures.length && errors.length && !apiFailed) {
       throw new Error(`FotMob failed for all dates: ${errors.map((e) => e.error).join('; ')}`);
     }
 

@@ -265,6 +265,21 @@ class ConfigAdminService {
     });
   }
 
+  async updateFixtureSource(fixtureSource, meta = {}) {
+    const value = String(fixtureSource || '').trim().toLowerCase();
+    if (!['auto', 'fotmob', 'espn'].includes(value)) {
+      throw new Error('fixtureSource must be auto, fotmob, or espn');
+    }
+    const current = await this.getSourcesConfig();
+    const next = {
+      ...current.content,
+      fixtureSource: value,
+      updatedAt: new Date().toISOString(),
+    };
+    const result = await this.saveSourcesConfig(next, meta);
+    return { fixtureSource: value, ...result };
+  }
+
   async updateSourceEntry(sourceName, patch = {}, meta = {}) {
     const current = await this.getSourcesConfig();
     const sources = [...(current.content.sources || [])];

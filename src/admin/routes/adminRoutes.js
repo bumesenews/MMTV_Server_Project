@@ -1240,6 +1240,25 @@ function createAdminRouter(ctx) {
     }
   });
 
+  router.patch('/sources/fixture-source', auth, admin, async (req, res) => {
+    try {
+      const result = await ctx.config.updateFixtureSource(req.body?.fixtureSource, {
+        actor: req.admin.username,
+        message: `chore: set fixtureSource=${req.body?.fixtureSource} via admin`,
+      });
+      ctx.logService.add({
+        category: 'admin',
+        action: 'fixture_source',
+        message: `Fixture source set to ${result.fixtureSource}`,
+        actor: req.admin.username,
+        meta: result,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
   router.patch('/sources/:name/enabled', auth, editor, async (req, res) => {
     try {
       const source = ctx.sources.setEnabled(req.params.name, req.body?.enabled !== false);
@@ -1643,7 +1662,7 @@ function createAdminRouter(ctx) {
       ctx.logService.add({
         category: 'scraper',
         action: 'highlight_playback',
-        message: `Highlight playback check removed=${result.removed || 0}`,
+        message: `Highlight playback check outcome=${result.reason || result.report?.outcome || 'done'}`,
         actor: req.admin.username,
         meta: result,
       });

@@ -1,19 +1,19 @@
 {
-  "source": "https://dasfootball.com/",
-  "scraped_at": "2026-11-14T01:55:06.687Z",
+  "source": "https://timesoccertv.com/",
+  "scraped_at": "2026-12-24T17:12:35.558Z",
   "count": 8,
   "highlights": [
     {
-      "id": "highlight1:slovakia-vs-faroe-islands-highlights-2026-11-13",
-      "title": "Slovakia vs Faroe Islands",
-      "img": "https://dasfootball.com/wp-content/uploads/2025/01/Dasfootball-Social.webp",
-      "url": "https://dasfootball.com/slovakia-vs-faroe-islands-highlights-2026-11-13/",
-      "match_date": "2026-11-13",
-      "embed_url": "https://dasfootball.com/slovakia-vs-faroe-islands-highlights-2026-11-13/",
-      "m3u8": "https://c-cdn.streamin.top/uploads/7280fceb.mp4",
+      "id": "highlight1:premier-league-review-of-the-season",
+      "title": "Premier League Review Show – Matchweek 16",
+      "img": "https://i.okcdn.ru/videoPreview?id=8990007167725&type=37&idx=0&tkn=SxLtIlroyPDNIpFdvcwxB8HqIN0&fn=external_8",
+      "url": "https://timesoccertv.com/premier-league-review-of-the-season/",
+      "match_date": "2026-12-23",
+      "embed_url": "https://ok.ru/videoembed/17762811120283?nochat=1",
+      "m3u8": "https://ok6-3.vkuser.net/video.m3u8?cmd=videoPlayerCdn&expires=1798218737870&srcIp=45.41.109.141&pr=10&srcAg=CHROME&ch=-536166974&ms=95.142.206.130&type=2&sig=Uu1EG4kaYYM&ct=8&urls=185.226.55.93%3B95.163.35.59&clientType=0&zs=43&id=21866238184091",
       "headers": {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://dasfootball.com/slovakia-vs-faroe-islands-highlights-2026-11-13/"
+        "Referer": "https://ok.ru/"
       },
       "source": "highlight1",
       "homeTeam": null,
@@ -22,16 +22,16 @@
       "awayLogo": null
     },
     {
-      "id": "highlight1:serbia-vs-germany-highlights-2026-11-13",
-      "title": "Serbia vs Germany",
-      "img": "https://dasfootball.com/wp-content/uploads/2025/01/Dasfootball-Social.webp",
-      "url": "https://dasfootball.com/serbia-vs-germany-highlights-2026-11-13/",
-      "match_date": "2026-11-13",
-      "embed_url": "https://dasfootball.com/serbia-vs-germany-highlights-2026-11-13/",
-      "m3u8": "https://streamin.me/uploads/c0b4681c.mp4",
+      "id": "highlight1:inter-milan-highlights",
+      "title": "Inter vs Lazio Full Match and Highlights",
+      "img": "https://media.gettyimages.com/id/2311261838/photo/milan-italy-nuno-tavares-of-s-s-lazio-is-challenged-by-lautaro-martinez-of-fc-internazionale.jpg?s=612x612&w=0&k=20&c=m_wn2w8gHCKcKYB2-hn1kbZYxfoOHw-v01QyqRayWlM=",
+      "url": "https://timesoccertv.com/inter-milan-highlights/",
+      "match_date": "2026-12-23",
+      "embed_url": "https://ok.ru/videoembed/18296003955335?nochat=1",
+      "m3u8": "https://ok6-3.vkuser.net/video.m3u8?cmd=videoPlayerCdn&expires=1798218739862&srcIp=45.41.109.141&pr=10&srcAg=CHROME&ch=-1362258494&ms=95.142.206.130&type=2&sig=HbMek-SeLbc&ct=8&urls=178.237.23.126%3B95.163.35.48&clientType=0&zs=43&id=21663907449479",
       "headers": {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://dasfootball.com/serbia-vs-germany-highlights-2026-11-13/"
+        "Referer": "https://ok.ru/"
       },
       "source": "highlight1",
       "homeTeam": null,
@@ -40,16 +40,16 @@
       "awayLogo": null
     },
     {
-      "id": "highlight1:netherlands-vs-greece-highlights-2026-11-13",
-      "title": "Netherlands vs Greece",
-      "img": "https://dasfootball.com/wp-content/uploads/2025/01/Dasfootball-Social.webp",
-      "url": "https://dasfootball.com/netherlands-vs-greece-highlights-2026-11-13/",
-      "match_date": "2026-11-13",
-      "embed_url": "https://dasfootball.com/netherlands-vs-greece-highlights-2026-11-13/",
-      "m3u8": "https://streamin.me/uploads/9a3d3cff.mp4",
+      "id": "highlight1:chelsea-highlights",
+      "title": "Chelsea vs Aston Villa Full Match and Highlights",
+      "img": "https://media.gettyimages.com/id/2310398369/photo/aston-villas-brazilian-midfielder-joao-gomes-battles-for-the-ball-with-chelseas-english.jpg?s=612x612&w=0&k=20&c=4xOSTtVXvdpQk4WzqQLd8KC-M-EIb10CGG8kR5I3xHY=",
+      "url": "https://timesoccertv.com/chelsea-highlights/",
+      "match_date": "2026-12-22",
+      "embed_url": "https://ok.ru/videoembed/17740791810715?nochat=1",
+      "m3u8": "https://ok6-15.vkuser.net/video.m3u8?cmd=videoPlayerCdn&expires=1798218742415&srcIp=45.41.109.141&pr=10&srcAg=CHROME&ch=-536166974&ms=95.142.206.142&type=2&sig=vhoW7vmZMWQ&ct=8&urls=185.226.55.112%3B185.180.203.119&clientType=0&zs=43&id=21825978043035",
       "headers": {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://dasfootball.com/netherlands-vs-greece-highlights-2026-11-13/"
+        "Referer": "https://ok.ru/"
       },
       "source": "highlight1",
       "homeTeam": null,
@@ -58,16 +58,16 @@
       "awayLogo": null
     },
     {
-      "id": "highlight1:moldova-vs-kazakhstan-highlights-2026-11-13",
-      "title": "Moldova vs Kazakhstan",
-      "img": "https://dasfootball.com/wp-content/uploads/2025/01/Dasfootball-Social.webp",
-      "url": "https://dasfootball.com/moldova-vs-kazakhstan-highlights-2026-11-13/",
-      "match_date": "2026-11-13",
-      "embed_url": "https://dasfootball.com/moldova-vs-kazakhstan-highlights-2026-11-13/",
-      "m3u8": "https://c-cdn.streamin.top/uploads/89a249ce.mp4",
+      "id": "highlight1:watch-match-of-the-day-2-highlights",
+      "title": "BBC MOTD 2 Sunday: Match of the Day 20/12/2026",
+      "img": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ6n1Ep3n4sslaEKQqlf9EZE722tTTS31FE46RK4TDb9TEpX_SfGN3IvYQhX0m3t9J1zQybiwMKxqFUFd4MOaBlZXkWu2HdgNchmimatw&s=10",
+      "url": "https://timesoccertv.com/watch-match-of-the-day-2-highlights/",
+      "match_date": "2026-12-21",
+      "embed_url": "https://ok.ru/videoembed/17726640753307?nochat=1",
+      "m3u8": "https://vd610.okcdn.ru/video.m3u8?cmd=videoPlayerCdn&expires=1798218744735&srcIp=45.41.109.141&pr=10&srcAg=CHROME&rjz=43&ch=-536166974&ms=95.163.35.109&type=2&sig=uTjYcX6PQfk&ct=8&urls=178.237.23.27&clientType=0&zs=43&id=21801108310683&rjr=8",
       "headers": {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://dasfootball.com/moldova-vs-kazakhstan-highlights-2026-11-13/"
+        "Referer": "https://ok.ru/"
       },
       "source": "highlight1",
       "homeTeam": null,
@@ -76,16 +76,16 @@
       "awayLogo": null
     },
     {
-      "id": "highlight1:luxembourg-vs-estonia-highlights-2026-11-13",
-      "title": "Luxembourg vs Estonia",
-      "img": "https://dasfootball.com/wp-content/uploads/2025/01/Dasfootball-Social.webp",
-      "url": "https://dasfootball.com/luxembourg-vs-estonia-highlights-2026-11-13/",
-      "match_date": "2026-11-13",
-      "embed_url": "https://dasfootball.com/luxembourg-vs-estonia-highlights-2026-11-13/",
-      "m3u8": "https://c-cdn.streamin.top/uploads/c6871091.mp4",
+      "id": "highlight1:real-madrid-full-match",
+      "title": "Deportivo La Coruña vs Real Madrid Full Match and Highlights",
+      "img": "https://media.gettyimages.com/id/2310220303/photo/deportivo-la-corunas-spanish-defender-miguel-loureiro-real-madrids-french-forward-kylian.jpg?s=612x612&w=0&k=20&c=hE38tUUNUq071hAXLAdhd2IcMIXI_yEV7TLsZzvW4uA=",
+      "url": "https://timesoccertv.com/real-madrid-full-match/",
+      "match_date": "2026-12-21",
+      "embed_url": "https://ok.ru/videoembed/17726641998491?nochat=1",
+      "m3u8": "https://ok6-6.vkuser.net/video.m3u8?cmd=videoPlayerCdn&expires=1798218748138&srcIp=45.41.109.141&pr=10&srcAg=CHROME&ch=-536166974&ms=95.142.206.133&type=2&sig=wynTKfuPufU&ct=8&urls=178.237.23.30%3B185.226.55.16&clientType=0&zs=43&id=21801085962907",
       "headers": {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://dasfootball.com/luxembourg-vs-estonia-highlights-2026-11-13/"
+        "Referer": "https://ok.ru/"
       },
       "source": "highlight1",
       "homeTeam": null,
@@ -94,16 +94,16 @@
       "awayLogo": null
     },
     {
-      "id": "highlight1:liechtenstein-vs-azerbaijan-highlights-2026-11-13",
-      "title": "Liechtenstein vs Azerbaijan",
-      "img": "https://dasfootball.com/wp-content/uploads/2025/01/Dasfootball-Social.webp",
-      "url": "https://dasfootball.com/liechtenstein-vs-azerbaijan-highlights-2026-11-13/",
-      "match_date": "2026-11-13",
-      "embed_url": "https://dasfootball.com/liechtenstein-vs-azerbaijan-highlights-2026-11-13/",
-      "m3u8": "https://c-cdn.streamin.top/uploads/3bff19bb.mp4",
+      "id": "highlight1:sunderland-full-match",
+      "title": "Sunderland vs Crystal Palace Highlights",
+      "img": "https://media.gettyimages.com/id/2310848593/photo/sunderland-england-dario-osorio-of-crystal-palace-is-challenged-by-reinildo-mandava-of.jpg?s=612x612&w=0&k=20&c=loXyuv6FtWKBNPFQVqBxUEfERp5L55RLKSp9eHOqjPc=",
+      "url": "https://timesoccertv.com/sunderland-full-match/",
+      "match_date": "2026-12-20",
+      "embed_url": "https://ok.ru/videoembed/17723859208859?nochat=1",
+      "m3u8": "https://vd662.okcdn.ru/video.m3u8?cmd=videoPlayerCdn&expires=1798218755361&srcIp=45.41.109.141&pr=10&srcAg=CHROME&rjz=43&ch=-536166974&ms=178.237.23.13&type=2&sig=cllxSoaY2oY&ct=8&urls=185.180.203.18&clientType=0&zs=43&id=21795949513371&rjr=8",
       "headers": {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://dasfootball.com/liechtenstein-vs-azerbaijan-highlights-2026-11-13/"
+        "Referer": "https://ok.ru/"
       },
       "source": "highlight1",
       "homeTeam": null,
@@ -112,16 +112,16 @@
       "awayLogo": null
     },
     {
-      "id": "highlight1:bulgaria-vs-iceland-highlights-2026-11-13",
-      "title": "Bulgaria vs Iceland",
-      "img": "https://dasfootball.com/wp-content/uploads/2025/01/Dasfootball-Social.webp",
-      "url": "https://dasfootball.com/bulgaria-vs-iceland-highlights-2026-11-13/",
-      "match_date": "2026-11-13",
-      "embed_url": "https://dasfootball.com/bulgaria-vs-iceland-highlights-2026-11-13/",
-      "m3u8": "https://c-cdn.streamin.top/uploads/6876884c.mp4",
+      "id": "highlight1:manchester-united-highlights",
+      "title": "Arsenal vs Manchester United Full Match & Highlights",
+      "img": "https://media.gettyimages.com/id/2310876719/photo/london-england-marcus-rashford-of-manchester-united-passes-the-ball-under-pressure-from-ezri.jpg?s=612x612&w=0&k=20&c=ttI8GCoZoBTqEannFum7tS550JYcAyVxSCK4qCr8tXI=",
+      "url": "https://timesoccertv.com/manchester-united-highlights/",
+      "match_date": "2026-12-20",
+      "embed_url": "https://ok.ru/videoembed/17723826637467?nochat=1",
+      "m3u8": "https://ok6-9.vkuser.net/video.m3u8?cmd=videoPlayerCdn&expires=1798218750861&srcIp=45.41.109.141&pr=10&srcAg=CHROME&ch=-536166974&ms=95.142.206.136&type=2&sig=NoGZurAuly8&ct=8&urls=185.226.55.58%3B176.112.172.30&clientType=0&zs=43&id=21795883584155",
       "headers": {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://dasfootball.com/bulgaria-vs-iceland-highlights-2026-11-13/"
+        "Referer": "https://ok.ru/"
       },
       "source": "highlight1",
       "homeTeam": null,
@@ -130,16 +130,16 @@
       "awayLogo": null
     },
     {
-      "id": "highlight1:andorra-vs-gibraltar-highlights-2026-11-13",
-      "title": "Andorra vs Gibraltar",
-      "img": "https://dasfootball.com/wp-content/uploads/2025/01/Dasfootball-Social.webp",
-      "url": "https://dasfootball.com/andorra-vs-gibraltar-highlights-2026-11-13/",
-      "match_date": "2026-11-13",
-      "embed_url": "https://dasfootball.com/andorra-vs-gibraltar-highlights-2026-11-13/",
-      "m3u8": "https://c-cdn.streamin.top/uploads/36144727.mp4",
+      "id": "highlight1:everton-highlights",
+      "title": "Nottingham Forest vs Everton Full Match & Highlights",
+      "img": "https://media.gettyimages.com/id/2310842457/photo/nottingham-england-tyrique-george-of-everton-during-the-premier-league-2026-27-match-between.jpg?s=612x612&w=0&k=20&c=TvBd45kNy1d7P2ezRxrgcZd2ule_iJsk9n_SaLK8oSQ=",
+      "url": "https://timesoccertv.com/everton-highlights/",
+      "match_date": "2026-12-20",
+      "embed_url": "https://ok.ru/videoembed/17723867466395?nochat=1",
+      "m3u8": "https://vd616.okcdn.ru/video.m3u8?cmd=videoPlayerCdn&expires=1798218752871&srcIp=45.41.109.141&pr=10&srcAg=CHROME&rjz=43&ch=-536166974&ms=185.180.203.13&type=2&sig=OBoIIl-OwYQ&ct=8&urls=185.226.55.23&clientType=0&zs=43&id=21795977300635&rjr=8",
       "headers": {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://dasfootball.com/andorra-vs-gibraltar-highlights-2026-11-13/"
+        "Referer": "https://ok.ru/"
       },
       "source": "highlight1",
       "homeTeam": null,

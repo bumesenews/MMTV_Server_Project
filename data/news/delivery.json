@@ -1,0 +1,15 @@
+{
+  "github": {
+    "lastSha": null,
+    "lastContentHash": null,
+    "lastPublishedAt": null,
+    "articles": {}
+  },
+  "telegram": {
+    "articles": {}
+  },
+  "push": {
+    "baselineComplete": false,
+    "articles": {}
+  }
+}

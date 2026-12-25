@@ -13,7 +13,7 @@ Football live-streaming backend for a Flutter app. It scrapes FotMob fixtures an
 **GitHub is delivery + remote config only — not a database.**  
 Working store = local `data/`. Flutter can read this server (`/flutter/*.json`) or GitHub raw URLs after upload.
 
-**Architecture rule:** FotMob is the fixture source of truth. Streaming sites are stream sources only. Do not invent matches from streaming sites.
+**Architecture rule:** FotMob is the fixture source of truth. ESPN is the official backup. Streaming sites stay stream sources, except Socolive may supply today/tomorrow matches when both FotMob and ESPN list none.
 
 ---
 
@@ -128,7 +128,7 @@ All crons use timezone **`Asia/Yangon`**. Module: `src/services/scheduler.js`.
 |-----|-----|------|--------|
 | Main pipeline | `PIPELINE_CRON` | `*/5 * * * *` | `matches.json` (fixtures + Match URL + extract + status + publish) |
 | Highlights | `HIGHLIGHT_CRON` | `0 5,8 * * *` | `highlight1.json` + `highlight2.json` (both hours run; 08:00 picks up 02:30 kickoffs) |
-| Highlight playback | `HIGHLIGHT_PLAYBACK_CRON` | `0 4 * * *` | Every 2 days, remove highlight videos that cannot be played |
+| Highlight playback | `HIGHLIGHT_PLAYBACK_CRON` | `0 6,12,16 * * *` | 06:00/16:00 verify and recover failed URLs; 12:00 also discovers new highlights |
 | MyanmarTV | `MYANMARTV_CRON` | `*/8 * * * *` | `myanmartv.json` |
 | Tips | `TIPS_CRON` | `0 7,11 * * *` | `tips.json` (07:00, and 11:00 only if 07:00 stored nothing new) |
 | Domain check | `DOMAIN_CHECK_CRON` | `0 * * * *` | Telegram only |
@@ -219,11 +219,12 @@ From `config/sources.json` (domains change often — always check the file):
 
 | Name | Type | Priority | Domain (example) | Notes |
 |------|------|----------|------------------|-------|
-| `fotmob` | fixtures | — | `https://www.fotmob.com` | API today + tomorrow |
+| `fotmob` | fixtures | — | `https://www.fotmob.com` | API today + tomorrow; league fixture pages if the API is blocked |
+| `espn` | fixtures | — | `https://www.espn.com` | Backup fixtures; site API first, soccer scoreboard pages if the API is unavailable |
 | `cakhia` | streaming | 450 | `https://cakhiazaa.tv` | axios-first / generic |
 | `xoilac` | streaming | 400 | `https://xoilacxbg.tv` | custom parser `xoilac` |
 | `mitomtm` | streaming | 350 | `https://mitomzd.cc` | generic |
-| `socolive` | streaming | 300 | `https://socoliveza.tv` | custom parser + playback Referer |
+| `socolive` | streaming | 300 | `https://socoliveza.tv` | custom parser + playback Referer; fixture fallback only when FotMob and ESPN list none |
 | `highlight1` | highlights | — | `https://hoofoot.com/` | → `highlight1.json` |
 | `highlight2` | highlights | — | `https://socoliveza.tv/` | → `highlight2.json` |
 | `myanmartv` | channels | — | `https://www.myanmartvchannels.com/` | own cron |
@@ -248,7 +249,7 @@ Orchestrated by `src/services/pipeline.js` → `StreamEngine` → `PublishServic
 
 ```
 ConfigLoader.load(true)
-  → FotMob fixtures (today + tomorrow; short day cache; force refreshes)
+  → FotMob fixtures (today + tomorrow; API first, league-page scrape if needed; ESPN backup uses the site API, then ESPN scoreboard pages if that API is unavailable; if both list none, Socolive today/tomorrow matches; short day cache for FotMob/ESPN, Socolive fallback is not cached; force refreshes)
   → Admin league filter + merge previous streams / matchUrlSearch / streamSearch / pins
   → buildEngineStreamingSources (priority desc)
   → StreamEngine.collectForFixtures
@@ -394,7 +395,7 @@ Helper script to verify sites vs today’s fixtures: `node scripts/checkTodayMat
 - Runs **highlight1** (Hoofoot) then **highlight2** (Socolive video-highlight) sequentially
 - Writes `highlight1.json` (+ legacy `highlight.json` mirror) and `highlight2.json`
 - Empty / failed scrape → keep previous; GitHub `refuse_empty`
-- Playback check (`Pipeline.pruneUnplayableHighlights`): the 04:00 Yangon cron runs the check only when the last one is at least 2 days old. Each stored `m3u8` or `mp4` is probed. Videos that return 404 or 410, empty or broken playlists, or have no media URL are removed from `highlight1.json`, `highlight.json`, and `highlight2.json`, then uploaded. Timeouts, HTTP 401/403, and 5xx keep the row. `HIGHLIGHT_PLAYBACK_ENABLED=false` turns the cron off. Manual run: `npm run scrape -- --highlight-playback`
+- Playback monitor (`Pipeline.monitorHighlightPlayback`): 06:00, 12:00, and 16:00 Asia/Yangon. Each stored `m3u8` or `mp4` is probed. 06:00 and 16:00 visit a source page only when a stream is unavailable, then replace the URL only after the replacement playlist validates. 12:00 does the same check, then scrapes the highlight sites for new matches. Failed recovery keeps the existing row. Timeouts, HTTP 401/403, and 5xx keep the row. Flutter Highlight 1 stays `highlight.json`. `HIGHLIGHT_PLAYBACK_ENABLED=false` turns the cron off. Manual run: `npm run scrape -- --highlight-playback`
 
 ### Tips — `Pipeline.runTips`
 
@@ -557,7 +558,7 @@ AWS_Server/
 │   ├── scheduler.js             # crons
 │   ├── streamEngine.js          # Match URL gate + extract queue
 │   ├── multiMatchScraper.js     # Today-page discovery + scoring
-│   ├── fixtureService.js        # FotMob
+│   ├── fixtureService.js        # FotMob first, ESPN backup
 │   ├── matchesSyncService.js    # expire + merge
 │   ├── githubService.js         # PUT if changed / refuse_empty
 │   ├── jsonGenerator.js         # Flutter match payload
@@ -572,7 +573,7 @@ AWS_Server/
 │   ├── streamExtractPolicy.js   # AVAILABLE/SEARCHING/FAILED
 │   ├── streamUrlHelper.js       # parse + score + MATCH_URL_STATUS
 │   └── jobQueue.js
-├── src/sources/                 # fotmob, generic, xoilac, socolive, highlight, tips, TV
+├── src/sources/                 # fotmob, espn, generic, xoilac, socolive, highlight, tips, TV
 ├── src/admin/                   # routes + publish / mainLive / feeds
 ├── src/browser/puppeteerManager.js
 ├── src/monitor/                 # telegram, domain, github, system, pm2
