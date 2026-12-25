@@ -85,6 +85,8 @@ function toPublicArticle(article) {
     notifyPush: article.category === 'breaking' ? Boolean(article.notifyPush) : false,
     myanmarTitle: article.myanmarTitle || null,
     myanmarSummary: article.myanmarSummary || null,
+    translationStatus: article.translationStatus || null,
+    manual: article.manual === true || article.source === 'manual',
   };
 }
 

@@ -43,6 +43,8 @@ function loadNewsConfig(env = process.env) {
     statePath: path.join(dataDir, 'state.json'),
     newsPath: path.join(dataDir, 'news.json'),
     articlesPath: path.join(dataDir, 'articles.json'),
+    manualPath: path.join(dataDir, 'manual.json'),
+    translationsPath: path.join(dataDir, 'manual-translations.json'),
     retryPath: path.join(dataDir, 'retry.json'),
     deliveryPath: path.join(dataDir, 'delivery.json'),
     usagePath: path.join(dataDir, 'usage.json'),

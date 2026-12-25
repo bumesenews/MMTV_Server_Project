@@ -1768,6 +1768,95 @@ function createAdminRouter(ctx) {
     }
   });
 
+  // ---------- News (manual fallback when OpenAI is unusable) ----------
+  router.get('/news', auth, (_req, res) => {
+    try {
+      res.json({ ok: true, ...ctx.news.getSnapshot() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.post('/news/manual', auth, editor, (req, res) => {
+    try {
+      const result = ctx.news.createManual(req.body || {}, { actor: req.admin.username });
+      ctx.logService.add({
+        category: 'admin',
+        action: 'news_manual_create',
+        message: `Added manual news ${result.article.id}`,
+        actor: req.admin.username,
+        meta: { id: result.article.id },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.patch('/news/manual/:id', auth, editor, (req, res) => {
+    try {
+      const result = ctx.news.updateManual(req.params.id, req.body || {}, { actor: req.admin.username });
+      ctx.logService.add({
+        category: 'admin',
+        action: 'news_manual_update',
+        message: `Updated manual news ${req.params.id}`,
+        actor: req.admin.username,
+        meta: { id: req.params.id },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.delete('/news/manual/:id', auth, editor, (req, res) => {
+    try {
+      const result = ctx.news.deleteManual(req.params.id);
+      ctx.logService.add({
+        category: 'admin',
+        action: 'news_manual_delete',
+        message: `Deleted manual news ${req.params.id}`,
+        actor: req.admin.username,
+        meta: { id: req.params.id },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.put('/news/collected/:id/translation', auth, editor, (req, res) => {
+    try {
+      const result = ctx.news.setTranslation(req.params.id, req.body || {}, { actor: req.admin.username });
+      ctx.logService.add({
+        category: 'admin',
+        action: 'news_manual_translation',
+        message: `Saved manual Myanmar translation for ${req.params.id}`,
+        actor: req.admin.username,
+        meta: { id: req.params.id },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.delete('/news/collected/:id/translation', auth, editor, (req, res) => {
+    try {
+      const result = ctx.news.clearTranslation(req.params.id);
+      ctx.logService.add({
+        category: 'admin',
+        action: 'news_manual_translation_clear',
+        message: `Cleared manual Myanmar translation for ${req.params.id}`,
+        actor: req.admin.username,
+        meta: { id: req.params.id },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
   // ---------- Logs ----------
   router.get('/logs', auth, (req, res) => {
     res.json({

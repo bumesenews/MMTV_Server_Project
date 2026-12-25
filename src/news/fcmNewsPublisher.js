@@ -69,7 +69,10 @@ function initNewsMessaging(config = {}) {
 
 function notificationTitle(article) {
   const myanmar = String(article?.myanmarTitle || '').trim();
-  if (myanmar && article?.rewriteAllowed && article?.translationStatus === 'ok') {
+  if (
+    myanmar &&
+    ((article?.rewriteAllowed && article?.translationStatus === 'ok') || article?.translationStatus === 'manual')
+  ) {
     return myanmar;
   }
   return String(article?.originalTitle || article?.title || '').trim();
@@ -79,7 +82,8 @@ function notificationBody(article) {
   const myanmar = String(article?.myanmarSummary || '').trim();
   const source = String(article?.attribution || article?.sourceName || '').trim();
   const summary =
-    myanmar && article?.rewriteAllowed && article?.translationStatus === 'ok'
+    myanmar &&
+    ((article?.rewriteAllowed && article?.translationStatus === 'ok') || article?.translationStatus === 'manual')
       ? myanmar
       : String(article?.originalSummary || article?.summary || '').trim();
   const text = summary || (source ? `Source: ${source}` : 'Football News');

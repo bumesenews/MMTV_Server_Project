@@ -14,6 +14,15 @@ const { ArticleStore } = require('./articleStore');
 const { UsageStore } = require('./usageStore');
 const { retentionWindow } = require('./retention');
 const { logger } = require('./logger');
+const {
+  isManualArticle,
+  loadManualStore,
+  loadTranslationStore,
+  mergeNewsArticles,
+  manualsMissingFromFeed,
+  translationsMissingFromFeed,
+  resolveSourceUsed,
+} = require('./manualNews');
 
 function loadExistingFeed(newsPath) {
   const result = readJsonResult(newsPath);
@@ -40,7 +49,7 @@ function mergeFeedArticles(existing, incoming, maxFeedArticles) {
     .slice(0, maxFeedArticles);
 }
 
-function publishPublicFeed({ config, articles, sourceUsed, now }) {
+function publishPublicFeed({ config, articles, sourceUsed, now, allowEmpty = false }) {
   return publishLocalNews({
     newsPath: config.newsPath,
     articles,
@@ -49,7 +58,14 @@ function publishPublicFeed({ config, articles, sourceUsed, now }) {
     now,
     retentionDays: config.retentionDays,
     maxFeedArticles: config.maxFeedArticles,
+    allowEmpty,
   });
+}
+
+function loadManualPublishState(config) {
+  const manuals = loadManualStore(config.manualPath);
+  const translations = loadTranslationStore(config.translationsPath);
+  return { manuals, translations };
 }
 
 function rememberFailure(store, retryQueue, article, error) {
@@ -273,7 +289,7 @@ async function runNewsTickLocked({
     return { ok: false, paused: false, processed: 0, error: 'news_json_corrupt', preservedNews: true };
   }
 
-  articleStore.seedFrom(existingFeed.articles);
+  articleStore.seedFrom((existingFeed.articles || []).filter((article) => !isManualArticle(article)));
   articleStore.prune({ now });
   if (!articleStore.corrupt) articleStore.save();
 
@@ -638,19 +654,53 @@ function rebuildPublicFeedIfNeeded({
   const needsCleanup = store.state.lastCleanupDate !== window.today;
   const publicIds = new Set((existingFeed.articles || []).map((article) => article.id).filter(Boolean));
   const unpublishedLocal = (articleStore.articles || []).some(
-    (article) => article?.id && !publicIds.has(article.id)
+    (article) => article?.id && !isManualArticle(article) && !publicIds.has(article.id)
+  );
+  const { manuals, translations } = loadManualPublishState(config);
+  if (!manuals.ok || !translations.ok) {
+    return {
+      feed: existingFeed.feed,
+      rewritten: false,
+      cleaned: false,
+      preservedNews: true,
+      error: manuals.error || translations.error,
+    };
+  }
+  const unpublishedManual = manualsMissingFromFeed(manuals.articles, existingFeed.articles);
+  const unpublishedTranslation = translationsMissingFromFeed(
+    translations.translations,
+    existingFeed.articles
   );
   const shouldRewrite =
-    storedCount > 0 || existingFeed.missing || needsCleanup || unpublishedLocal;
+    storedCount > 0 ||
+    existingFeed.missing ||
+    needsCleanup ||
+    unpublishedLocal ||
+    unpublishedManual ||
+    unpublishedTranslation;
   if (!shouldRewrite) {
     return { feed: existingFeed.feed, rewritten: false, cleaned: false };
   }
 
+  const merged = mergeNewsArticles({
+    storedArticles: articleStore.articles,
+    feedArticles: existingFeed.articles,
+    manuals: manuals.articles,
+    translations: translations.translations,
+    now,
+    timezone: config.timezone,
+    retentionDays: config.retentionDays,
+  });
   const feed = publishPublicFeed({
     config,
-    articles: articleStore.articles,
-    sourceUsed,
+    articles: merged,
+    sourceUsed: resolveSourceUsed({
+      collected: articleStore.articles,
+      manuals: manuals.articles,
+      fallback: sourceUsed,
+    }),
     now,
+    allowEmpty: merged.length === 0,
   });
   if (needsCleanup) store.markCleanup(window.today);
   return { feed, rewritten: true, cleaned: needsCleanup };

@@ -25,6 +25,7 @@
     "test:news-phase8": "node scripts/testNewsPhase8.js",
     "test:news-phase12": "node scripts/testNewsPhase12.js",
     "test:news-retention": "node scripts/testNewsRetention.js",
+    "test:news-manual": "node scripts/testNewsManualFallback.js",
     "test:news-rss": "node scripts/testNewsRssLive.js",
     "news:once": "node src/news/index.js --once",
     "news:start": "node src/news/index.js",

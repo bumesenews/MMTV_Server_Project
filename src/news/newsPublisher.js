@@ -38,6 +38,7 @@ function publishLocalNews({
   now,
   retentionDays,
   maxFeedArticles,
+  allowEmpty = false,
 }) {
   const feed = buildNewsFeed({
     articles,
@@ -47,7 +48,7 @@ function publishLocalNews({
     retentionDays,
     maxFeedArticles,
   });
-  if (!Array.isArray(feed.articles) || feed.articles.length === 0) {
+  if (!allowEmpty && (!Array.isArray(feed.articles) || feed.articles.length === 0)) {
     const existing = loadExistingPublicFeed(newsPath);
     if (existing && Array.isArray(existing.articles) && existing.articles.length > 0) {
       return existing;

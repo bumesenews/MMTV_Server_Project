@@ -13,6 +13,7 @@ const { AppVersionAdminService } = require('./appVersionAdminService');
 const { NotificationService } = require('./notificationService');
 const { PublishService } = require('./publishService');
 const { DashboardService } = require('./dashboardService');
+const { NewsAdminService } = require('./newsAdminService');
 
 function createAdminContext({ pipeline, cache, github, env = process.env }) {
   const dataDir = path.resolve(process.cwd(), 'data/admin');
@@ -40,6 +41,7 @@ function createAdminContext({ pipeline, cache, github, env = process.env }) {
     logService,
     normalizer: pipeline.normalizer,
   });
+  const news = new NewsAdminService(env);
   const dashboard = new DashboardService({
     pipeline,
     cache,
@@ -65,6 +67,7 @@ function createAdminContext({ pipeline, cache, github, env = process.env }) {
     notifications,
     publish,
     dashboard,
+    news,
     pipeline,
     cache,
     github,

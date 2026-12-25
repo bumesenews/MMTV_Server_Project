@@ -22,7 +22,7 @@ function qualityCheck(article, summary) {
     }
   }
 
-  if (summary?.translationStatus === 'ok') {
+  if (summary?.translationStatus === 'ok' || summary?.translationStatus === 'manual') {
     if (!summary.myanmarTitle || !summary.myanmarSummary) {
       errors.push('missing_myanmar_summary');
     }

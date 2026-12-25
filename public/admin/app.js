@@ -323,6 +323,7 @@
       matches: renderMatches,
       streams: renderStreams,
       feeds: renderFeeds,
+      news: renderNews,
       leagues: renderLeagues,
       teams: renderTeams,
       sources: renderSources,
@@ -1706,6 +1707,186 @@
       } finally {
         btn.disabled = false;
       }
+    });
+  }
+
+  async function renderNews() {
+    setTitle('News');
+    const data = await api('/news');
+    const openai = data.openai || {};
+    const feed = data.feed || {};
+    const collected = data.collected || [];
+    const manuals = data.manual || [];
+    const openaiLabel = openai.usable
+      ? 'OpenAI rewrite is available'
+      : openai.configured
+        ? 'OpenAI key is set, rewrite is off'
+        : 'OpenAI key is missing';
+
+    pageEl.innerHTML = `
+      <div class="panel">
+        <h3>Manual news fallback</h3>
+        <p class="muted">Use this page when the OpenAI key is missing, rewrite fails, or you need to publish Burmese news by hand. Saved items are written to local <code>news.json</code> and kept when the News Agent runs.</p>
+        <div class="cards">
+          ${card('OpenAI', openaiLabel)}
+          ${card('Rewrite', openai.rewriteEnabled ? 'on' : 'off')}
+          ${card('Feed count', feed.count ?? 0)}
+          ${card('Source', feed.sourceUsed || '—')}
+        </div>
+        <p class="muted">Last local publish: ${esc(feed.generatedAt || 'never')}</p>
+      </div>
+      <div class="panel">
+        <h3>Add manual news</h3>
+        <form id="news-manual-form" class="grid-2">
+          <label style="grid-column:1/-1">English title<input name="title" placeholder="Optional if Myanmar title is filled" /></label>
+          <label style="grid-column:1/-1">Myanmar title<input name="myanmarTitle" placeholder="မြန်မာ ခေါင်းစဉ်" /></label>
+          <label style="grid-column:1/-1">English summary<textarea name="summary" rows="3" placeholder="Optional short summary"></textarea></label>
+          <label style="grid-column:1/-1">Myanmar summary<textarea name="myanmarSummary" rows="3" placeholder="မြန်မာ အကျဉ်း"></textarea></label>
+          <label>Source name<input name="sourceName" value="MMTV" /></label>
+          <label>Category
+            <select name="category">
+              <option value="standard">Standard</option>
+              <option value="breaking">Breaking</option>
+            </select>
+          </label>
+          <label>Published date<input name="publishedAt" type="date" /></label>
+          <label>Article URL<input name="url" placeholder="https:// optional" /></label>
+          <div style="grid-column:1/-1"><button type="submit">Save manual news</button></div>
+        </form>
+      </div>
+      <div class="panel">
+        <h3>Manual articles</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Title</th><th>Myanmar</th><th>Published</th><th></th></tr></thead>
+            <tbody>
+              ${manuals.map((article) => `
+                <tr>
+                  <td>
+                    <strong>${esc(article.title)}</strong>
+                    <div class="muted">${esc(article.summary || '')}</div>
+                  </td>
+                  <td>${esc(article.myanmarTitle || '—')}</td>
+                  <td class="muted">${esc(article.publishedAt || '')}</td>
+                  <td><button class="danger" data-del-manual="${esc(article.id)}">Delete</button></td>
+                </tr>`).join('') || '<tr><td colspan="4" class="muted">No manual news yet</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>Collected articles</h3>
+        <p class="muted">If OpenAI cannot translate a collected article, add the Myanmar title and summary here. The original source title stays unchanged.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Collected</th><th>Translation</th><th></th></tr></thead>
+            <tbody>
+              ${collected.map((article) => `
+                <tr>
+                  <td>
+                    <strong>${esc(article.title)}</strong>
+                    <div class="muted">${esc(article.sourceName || article.source || '')} · ${esc(article.publishedAt || '')}</div>
+                    <div class="muted">${esc(article.summary || '')}</div>
+                  </td>
+                  <td>
+                    ${article.myanmarTitle
+                      ? `<div>${esc(article.myanmarTitle)}</div><div class="muted">${esc(article.translationStatus || '')}</div>`
+                      : `<span class="muted">${esc(article.translationStatus || 'not translated')}</span>`}
+                  </td>
+                  <td>
+                    <button class="secondary" data-translate="${esc(article.id)}">${article.manualTranslation ? 'Edit Myanmar' : 'Add Myanmar'}</button>
+                    ${article.manualTranslation ? `<button class="ghost" data-clear-translate="${esc(article.id)}">Clear</button>` : ''}
+                  </td>
+                </tr>
+                <tr class="hidden" data-translate-row="${esc(article.id)}">
+                  <td colspan="3">
+                    <form class="grid-2" data-translate-form="${esc(article.id)}">
+                      <label style="grid-column:1/-1">Myanmar title<input name="myanmarTitle" value="${esc(article.myanmarTitle || '')}" required /></label>
+                      <label style="grid-column:1/-1">Myanmar summary<textarea name="myanmarSummary" rows="3" required>${esc(article.myanmarSummary || '')}</textarea></label>
+                      <div style="grid-column:1/-1"><button type="submit">Save Myanmar translation</button></div>
+                    </form>
+                  </td>
+                </tr>`).join('') || '<tr><td colspan="3" class="muted">No collected news yet</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+
+    $('#news-manual-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api('/news/manual', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: fd.get('title'),
+            summary: fd.get('summary'),
+            myanmarTitle: fd.get('myanmarTitle'),
+            myanmarSummary: fd.get('myanmarSummary'),
+            sourceName: fd.get('sourceName'),
+            category: fd.get('category'),
+            publishedAt: fd.get('publishedAt'),
+            url: fd.get('url'),
+          }),
+        });
+        toast('Manual news saved to local news.json');
+        renderNews();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    pageEl.querySelectorAll('[data-del-manual]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/news/manual/${encodeURIComponent(btn.dataset.delManual)}`, { method: 'DELETE' });
+          toast('Manual news deleted');
+          renderNews();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+
+    pageEl.querySelectorAll('[data-translate]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const row = pageEl.querySelector(`[data-translate-row="${btn.dataset.translate}"]`);
+        if (row) row.classList.toggle('hidden');
+      });
+    });
+
+    pageEl.querySelectorAll('[data-clear-translate]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/news/collected/${encodeURIComponent(btn.dataset.clearTranslate)}/translation`, {
+            method: 'DELETE',
+          });
+          toast('Manual translation cleared');
+          renderNews();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+
+    pageEl.querySelectorAll('[data-translate-form]').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        try {
+          await api(`/news/collected/${encodeURIComponent(form.dataset.translateForm)}/translation`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              myanmarTitle: fd.get('myanmarTitle'),
+              myanmarSummary: fd.get('myanmarSummary'),
+            }),
+          });
+          toast('Myanmar translation saved');
+          renderNews();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
     });
   }
 
