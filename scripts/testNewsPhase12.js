@@ -436,7 +436,7 @@ async function run() {
     NEWS_GITHUB_TOKEN: 'news-github-token',
     NEWS_GITHUB_OWNER: 'news-owner',
     NEWS_GITHUB_REPO: 'news-repo',
-    TELEGRAM_BOT_TOKEN: 'news-bot-token',
+    NEWS_TELEGRAM_BOT_TOKEN: 'news-bot-token',
     TELEGRAM_NEWS_CHANNEL_ID: 'news-channel',
     NEWS_FCM_TOPIC: 'news',
   });

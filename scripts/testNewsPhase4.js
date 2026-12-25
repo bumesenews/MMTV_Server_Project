@@ -59,7 +59,8 @@ function deliveryConfig(dir, extra = {}) {
     NEWS_GITHUB_BRANCH: 'main',
     NEWS_GITHUB_PATH: 'news.json',
     NEWS_GITHUB_MAX_RETRIES: '3',
-    TELEGRAM_BOT_TOKEN: 'news-bot-token',
+    TELEGRAM_BOT_TOKEN: 'monitor-bot-token',
+    NEWS_TELEGRAM_BOT_TOKEN: 'news-bot-token',
     TELEGRAM_NEWS_CHANNEL_ID: 'news-channel',
     TELEGRAM_CHAT_ID: 'monitor-chat',
     NEWS_TELEGRAM_MAX_RETRIES: '2',
@@ -133,6 +134,9 @@ function createTelegramMock({ failTimes = 0 } = {}) {
       calls.push({ url, chatId: body.chat_id, text: body.text || body.caption || '' });
       if (String(url).includes('monitor-chat') || body.chat_id === 'monitor-chat') {
         throw new Error('monitoring chat must never be used');
+      }
+      if (String(url).includes('monitor-bot-token') || !String(url).includes('news-bot-token')) {
+        throw new Error('news sender must use NEWS_TELEGRAM_BOT_TOKEN');
       }
       if (failuresLeft > 0) {
         failuresLeft -= 1;
@@ -235,6 +239,18 @@ async function run() {
     'Telegram never uses monitoring chat',
     telegramMock.calls.every((call) => call.chatId === 'news-channel' && call.chatId !== 'monitor-chat')
   );
+  assert(
+    'Telegram uses the dedicated news bot token',
+    telegramConfig.telegramBotToken === 'news-bot-token' &&
+      telegramMock.calls.every((call) => call.url.includes('news-bot-token') && !call.url.includes('monitor-bot-token'))
+  );
+  const monitorOnly = loadNewsConfig({
+    NEWS_TELEGRAM_ENABLED: 'true',
+    TELEGRAM_BOT_TOKEN: 'monitor-bot-token',
+    TELEGRAM_NEWS_CHANNEL_ID: 'news-channel',
+    TELEGRAM_CHAT_ID: 'monitor-chat',
+  });
+  assert('monitor TELEGRAM_BOT_TOKEN is not reused for news', monitorOnly.telegramBotToken === '');
 
   console.log('Failure, retry, and independent GitHub/Telegram state');
   const mixedDir = tempDir();
@@ -325,6 +341,21 @@ async function run() {
   });
   assert('missing Telegram channel skips send', missingTelegram.skipped === true);
 
+  const missingNewsBot = await sendNewsArticle(
+    standard,
+    deliveryConfig(tempDir(), { NEWS_TELEGRAM_BOT_TOKEN: '', TELEGRAM_BOT_TOKEN: 'monitor-bot-token' }),
+    {
+      httpPost: async () => {
+        throw new Error('should not send');
+      },
+      sleepFn,
+    }
+  );
+  assert(
+    'missing NEWS_TELEGRAM_BOT_TOKEN skips send even if monitor token is set',
+    missingNewsBot.skipped === true && missingNewsBot.missing?.includes('NEWS_TELEGRAM_BOT_TOKEN')
+  );
+
   assert(
     'news channel cannot equal TELEGRAM_CHAT_ID',
     assertNewsChannel({ telegramNewsChannelId: 'monitor-chat', telegramMonitorChatId: 'monitor-chat' }).ok === false
@@ -387,6 +418,11 @@ async function run() {
 
   const telegramSource = fs.readFileSync(path.join(newsDir, 'telegramChannel.js'), 'utf8');
   assert('telegram sender posts only to TELEGRAM_NEWS_CHANNEL_ID', telegramSource.includes('telegramNewsChannelId') && !telegramSource.includes('TELEGRAM_CHAT_ID'));
+  const newsConfigSource = fs.readFileSync(path.join(newsDir, 'config.js'), 'utf8');
+  assert(
+    'news config reads NEWS_TELEGRAM_BOT_TOKEN and not TELEGRAM_BOT_TOKEN',
+    newsConfigSource.includes('NEWS_TELEGRAM_BOT_TOKEN') && !newsConfigSource.includes('env.TELEGRAM_BOT_TOKEN')
+  );
   assert('content hash ignores generatedAt-only changes', contentHash(feed) === contentHash({ ...feed, generatedAt: 'later' }));
 
   console.log(`\n${passed} passed, ${failed} failed`);

@@ -92,6 +92,7 @@ async function main() {
     aiRewriteEnabled: config.aiRewriteEnabled,
     openaiConfigured: Boolean(config.openaiApiKey),
     telegramEnabled: config.telegramEnabled,
+    telegramBotConfigured: Boolean(config.telegramBotToken),
     githubEnabled: config.githubEnabled,
     fcmEnabled: config.fcmEnabled,
     pushEnabled: config.pushEnabled,

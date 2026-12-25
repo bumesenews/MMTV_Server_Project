@@ -78,7 +78,8 @@ function loadNewsConfig(env = process.env) {
     openaiBaseUrl: env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
     aiRewriteEnabled: envFlag(env.NEWS_AI_REWRITE_ENABLED, false),
     telegramEnabled: envFlag(env.NEWS_TELEGRAM_ENABLED, false),
-    telegramBotToken: env.TELEGRAM_BOT_TOKEN || '',
+    // Dedicated news bot only. Never reuse the Live monitor TELEGRAM_BOT_TOKEN.
+    telegramBotToken: env.NEWS_TELEGRAM_BOT_TOKEN || '',
     telegramNewsChannelId: env.TELEGRAM_NEWS_CHANNEL_ID || '',
     telegramMonitorChatId: env.TELEGRAM_CHAT_ID || '',
     telegramTimeoutMs: envNumber(env.NEWS_TELEGRAM_TIMEOUT_MS, 15000),

@@ -21,6 +21,7 @@ const logger = winston.createLogger({
       delete safeMeta.apiKey;
       delete safeMeta.OPENAI_API_KEY;
       delete safeMeta.TELEGRAM_BOT_TOKEN;
+      delete safeMeta.NEWS_TELEGRAM_BOT_TOKEN;
       delete safeMeta.NEWS_GITHUB_TOKEN;
       delete safeMeta.token;
       delete safeMeta.githubToken;

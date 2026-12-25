@@ -37,7 +37,7 @@ function formatNewsMessage(article) {
 
 function telegramConfigStatus(config) {
   const missing = [];
-  if (!config.telegramBotToken) missing.push('TELEGRAM_BOT_TOKEN');
+  if (!config.telegramBotToken) missing.push('NEWS_TELEGRAM_BOT_TOKEN');
   const channel = assertNewsChannel(config);
   if (!channel.ok && channel.reason === 'TELEGRAM_NEWS_CHANNEL_ID is not set') {
     missing.push('TELEGRAM_NEWS_CHANNEL_ID');
