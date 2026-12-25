@@ -220,23 +220,35 @@ class TelegramService {
   }
 
   /**
-   * Notification only — does not update sources.json.
-   * Admin must change the domain manually in the Admin Panel.
+   * Domain-change alert. Auto-update writes sources.json only after the new
+   * host is confirmed to be the same site.
    */
-  async streamingDomainChanged({ source, oldDomain, newDomain } = {}) {
+  async streamingDomainChanged({
+    source,
+    oldDomain,
+    newDomain,
+    autoUpdated = false,
+    updatedSources = [],
+    reason = '',
+  } = {}) {
     const name = source || 'unknown';
     const oldHost = oldDomain || 'unknown';
     const newHost = newDomain || 'unknown';
+    const updated = Array.isArray(updatedSources) && updatedSources.length
+      ? updatedSources.join(', ')
+      : name;
     return this.sendAlert(
       `domain_changed:${name}`,
       this.lines('🚨 STREAMING DOMAIN CHANGED', {
         Source: name,
         'Old Domain': oldHost,
         'New Domain': newHost,
-        Action: 'Update this domain in Admin → Sources (not auto-changed)',
+        Action: autoUpdated
+          ? `Updated sources.json automatically (${updated})`
+          : `Update this domain in Admin → Sources${reason ? ` (${reason})` : ''}`,
         Time: this.formatTime(),
       }),
-      { fingerprint: `domain_changed:${name}:${oldHost}->${newHost}` }
+      { fingerprint: `domain_changed:${name}:${oldHost}->${newHost}:${autoUpdated ? 'auto' : 'manual'}` }
     );
   }
 

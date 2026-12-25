@@ -131,7 +131,7 @@ All crons use timezone **`Asia/Yangon`**. Module: `src/services/scheduler.js`.
 | Highlight playback | `HIGHLIGHT_PLAYBACK_CRON` | `0 6,12,16 * * *` | 06:00/16:00 verify and recover failed URLs; 12:00 also discovers new highlights |
 | MyanmarTV | `MYANMARTV_CRON` | `*/8 * * * *` | `myanmartv.json` |
 | Tips | `TIPS_CRON` | `0 7,11 * * *` | `tips.json` (07:00, and 11:00 only if 07:00 stored nothing new) |
-| Domain check | `DOMAIN_CHECK_CRON` | `0 * * * *` | Telegram only |
+| Domain check | `DOMAIN_CHECK_CRON` | `0 * * * *` | Telegram; auto-updates `sources.json` after a confirmed same-site move |
 
 Each pipeline tick also calls `expireStaleMatches()` (remove matches past kickoff+2h) before scrape.
 
@@ -414,7 +414,9 @@ Helper script to verify sites vs today’s fixtures: `node scripts/checkTodayMat
 ### Domain check
 
 - Telegram alert if enabled streaming domains are down or changed
-- **Never** auto-edits `sources.json`
+- If `DOMAIN_AUTO_UPDATE` is not `false`, a confirmed same-site move rewrites local `sources.json` (domains, Referer/Origin, notes, and the same host on `highlight2` / `results`)
+- Parking pages, extra redirects, and hosts that do not match the source selectors are alert-only
+- `USE_LOCAL_CONFIG=true` keeps the updated local file ahead of a stale GitHub copy
 - State: `data/domain-check-state.json`
 
 ---
@@ -609,7 +611,7 @@ Typical alerts: scraper crash, source scrape exception, website timeout, all-sou
 | **Full scrape vs fixtures-only** | Only full `pipeline.run` / Run Scraper fills Match URLs |
 | **GitHub from Windows** | Uploads often fail (`ECONNRESET`); refresh on EC2 |
 | **Restore** | Empty local matches → pull from GitHub (`POST /api/admin/matches/restore-from-github`) |
-| **Domain monitor** | Telegram only; never auto-edits domains |
+| **Domain monitor** | Detects stream-domain moves; auto-updates local `sources.json` after a confirmed same-site check |
 
 ### Useful commands
 

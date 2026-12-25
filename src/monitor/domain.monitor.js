@@ -4,6 +4,15 @@ const axios = require('axios');
 const { logger } = require('../utils/logger');
 const { getTelegramService } = require('../services/telegram.service');
 const { DEFAULT_UA } = require('../browser/puppeteerManager');
+const {
+  originOf,
+  hostKey,
+  rewriteSourcesDoc,
+  verifySameSiteHtml,
+  readSourcesFile,
+  writeSourcesFile,
+  autoUpdateEnabled,
+} = require('./domainAutoUpdate');
 
 const DEFAULT_STATE_PATH = path.resolve(
   process.cwd(),
@@ -16,14 +25,17 @@ const DEFAULT_STATE_PATH = path.resolve(
  * - Probe configured primary domain every hour (DOMAIN_CHECK_CRON)
  * - Immediate Telegram if the site redirects to a new host
  * - After N consecutive failures: look for mirrors / variants, then alert down
- * - Telegram notify only — never auto-update sources.json
+ * - After a confirmed same-site move, rewrite local sources.json when DOMAIN_AUTO_UPDATE is on
  */
 class DomainMonitor {
-  constructor({ pipeline, telegram, env = process.env, statePath } = {}) {
+  constructor({ pipeline, telegram, env = process.env, statePath, sourcesPath } = {}) {
     this.pipeline = pipeline || null;
     this.env = env;
     this.telegram = telegram || getTelegramService(env);
     this.statePath = statePath || DEFAULT_STATE_PATH;
+    this.sourcesPath =
+      sourcesPath ||
+      path.resolve(process.cwd(), env.LOCAL_CONFIG_DIR || './config', 'sources.json');
     this.failThreshold = Math.max(
       1,
       Number(env.DOMAIN_CHECK_FAIL_THRESHOLD || 1)
@@ -84,7 +96,8 @@ class DomainMonitor {
 
     const list = sourcesDoc?.sources || [];
     return list
-      .filter((cfg) => cfg && cfg.type === 'streaming' && cfg.enabled !== false)
+      .filter((cfg) => cfg && cfg.enabled !== false)
+      .filter((cfg) => cfg.type === 'streaming' || cfg.name === 'highlight2' || cfg.name === 'results')
       .filter((cfg) => {
         if (this.pipeline.admin?.sources?.isEnabled) {
           return this.pipeline.admin.sources.isEnabled(cfg.name);
@@ -98,8 +111,9 @@ class DomainMonitor {
         ].filter(Boolean);
         return {
           name: cfg.name,
-          primary: domains[0] || null,
+          primary: domains[0] || cfg.paths?.page || null,
           domains,
+          config: cfg,
         };
       })
       .filter((s) => s.name && s.primary);
@@ -153,7 +167,7 @@ class DomainMonitor {
     // Live but landed on a different host (common VN stream-site hops).
     if (probe.reachable && probe.finalUrl && !this._sameSite(primary, probe.finalUrl)) {
       const moved = this._originOf(probe.finalUrl) || probe.finalUrl;
-      return this._recordDomainChange(name, st, primary, moved);
+      return this._recordDomainChange(name, st, primary, moved, source.config);
     }
 
     st.consecutiveFailures = Number(st.consecutiveFailures || 0) + 1;
@@ -181,7 +195,7 @@ class DomainMonitor {
     const discovery = await this._discoverNewDomain(source, primary, probe);
 
     if (discovery?.newDomain) {
-      return this._recordDomainChange(name, st, primary, discovery.newDomain);
+      return this._recordDomainChange(name, st, primary, discovery.newDomain, source.config);
     }
 
     // Website down / unreachable — not a domain change
@@ -258,13 +272,13 @@ class DomainMonitor {
     return null;
   }
 
-  async _recordDomainChange(name, st, primary, newDomain) {
+  async _recordDomainChange(name, st, primary, newDomain, sourceConfig) {
     const oldHost = this._displayHost(primary);
     const newHost = this._displayHost(newDomain);
     const changeKey = `${oldHost}->${newHost}`;
 
-    if (st.alertedChange === changeKey) {
-      logger.debug('Domain change already alerted — skip duplicate', {
+    if (st.alertedChange === changeKey && st.autoUpdated === changeKey) {
+      logger.debug('Domain change already handled — skip duplicate', {
         source: name,
         changeKey,
       });
@@ -276,32 +290,117 @@ class DomainMonitor {
         duplicate: true,
         oldDomain: oldHost,
         newDomain: newHost,
+        autoUpdated: true,
       };
     }
 
-    try {
-      await this.telegram.streamingDomainChanged({
-        source: name,
-        oldDomain: oldHost,
-        newDomain: newHost,
-      });
-    } catch (err) {
-      logger.warn('Telegram domain-change alert failed (ignored)', {
-        source: name,
-        error: err.message,
-      });
+    const update = await this._maybeAutoUpdateDomain({
+      name,
+      sourceConfig,
+      oldDomain: primary,
+      newDomain,
+    });
+
+    if (st.alertedChange !== changeKey || update.updated) {
+      try {
+        await this.telegram.streamingDomainChanged({
+          source: name,
+          oldDomain: oldHost,
+          newDomain: newHost,
+          autoUpdated: update.updated,
+          updatedSources: update.sources,
+          reason: update.reason,
+        });
+      } catch (err) {
+        logger.warn('Telegram domain-change alert failed (ignored)', {
+          source: name,
+          error: err.message,
+        });
+      }
     }
 
     st.alertedChange = changeKey;
+    st.autoUpdated = update.updated ? changeKey : st.autoUpdated || null;
     st.consecutiveFailures = 0;
+    if (update.updated) {
+      st.watchedDomain = originOf(newDomain);
+    }
     this.state.sources[name] = st;
     return {
       source: name,
-      ok: false,
+      ok: update.updated,
       domainChanged: true,
+      autoUpdated: update.updated,
+      updatedSources: update.sources,
+      reason: update.reason,
       oldDomain: oldHost,
       newDomain: newHost,
     };
+  }
+
+  async _maybeAutoUpdateDomain({ name, sourceConfig, oldDomain, newDomain }) {
+    if (!autoUpdateEnabled(this.env)) {
+      return { updated: false, sources: [], reason: 'auto_update_disabled' };
+    }
+
+    const verified = await this._verifyNewDomain(newDomain, sourceConfig);
+    if (!verified.ok) {
+      logger.warn('Domain auto-update skipped; new host did not look like the same site', {
+        source: name,
+        newDomain,
+        reason: verified.reason,
+      });
+      return { updated: false, sources: [], reason: verified.reason };
+    }
+
+    try {
+      const current = readSourcesFile(this.sourcesPath);
+      const rewritten = rewriteSourcesDoc(current, { oldDomain, newDomain });
+      if (!rewritten.changed) {
+        return { updated: false, sources: [], reason: 'no_matching_host' };
+      }
+      writeSourcesFile(this.sourcesPath, rewritten.doc);
+      if (this.pipeline?.configLoader?.load) {
+        await this.pipeline.configLoader.load(true);
+      }
+      if (this.pipeline?.admin?.config?.saveSourcesConfig) {
+        try {
+          await this.pipeline.admin.config.saveSourcesConfig(rewritten.doc, {
+            actor: 'domain-monitor',
+            message: `chore: auto-update stream domain ${hostKey(oldDomain)} -> ${hostKey(newDomain)}`,
+          });
+        } catch (err) {
+          logger.warn('Domain auto-update saved locally but GitHub sync failed', {
+            source: name,
+            error: err.message,
+          });
+        }
+      }
+      logger.info('Domain auto-updated in sources.json', {
+        source: name,
+        oldDomain,
+        newDomain: originOf(newDomain),
+        sources: rewritten.sources,
+      });
+      return { updated: true, sources: rewritten.sources, reason: verified.reason };
+    } catch (err) {
+      logger.warn('Domain auto-update failed', {
+        source: name,
+        error: err.message,
+      });
+      return { updated: false, sources: [], reason: err.message };
+    }
+  }
+
+  async _verifyNewDomain(newDomain, sourceConfig) {
+    const page = await this._probeUrl(newDomain);
+    if (!page.reachable) {
+      return { ok: false, reason: page.error || 'unreachable' };
+    }
+    if (page.finalUrl && hostKey(page.finalUrl) !== hostKey(newDomain)) {
+      return { ok: false, reason: 'redirected_again' };
+    }
+    return verifySameSiteHtml(page.body || '', sourceConfig || {});
   }
 
   async _probeUrl(url) {
@@ -333,6 +432,7 @@ class DomainMonitor {
         reachable: healthy,
         status: res.status,
         finalUrl,
+        body: typeof res.data === 'string' ? res.data : '',
         error: healthy ? null : `http_${res.status}`,
       };
     } catch (err) {
@@ -340,6 +440,7 @@ class DomainMonitor {
         reachable: false,
         status: err.response?.status || null,
         finalUrl: null,
+        body: '',
         error: err.code || err.message || 'request_failed',
       };
     }

@@ -44,6 +44,7 @@ module.exports = {
         TIPS_CRON: '0 7,11 * * *',
         DOMAIN_CHECK_ENABLED: 'true',
         DOMAIN_CHECK_CRON: '0 * * * *',
+        DOMAIN_AUTO_UPDATE: 'true',
       },
       error_file: 'logs/pm2-error.log',
       out_file: 'logs/pm2-out.log',

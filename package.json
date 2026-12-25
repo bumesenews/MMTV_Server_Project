@@ -18,6 +18,7 @@
     "test:socolive-fixtures": "node scripts/testSocoliveFixtures.js",
     "test:results": "node scripts/testResultsParse.js",
     "test:phase13": "node scripts/testPhase13LiveHealth.js",
+    "test:domain-auto": "node scripts/testDomainAutoUpdate.js",
     "test:news": "node scripts/testNewsAgent.js",
     "test:news-phase3": "node scripts/testNewsPhase3.js",
     "test:news-phase4": "node scripts/testNewsPhase4.js",
