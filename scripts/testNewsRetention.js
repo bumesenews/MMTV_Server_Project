@@ -154,16 +154,17 @@ async function run() {
   const dir = tempDir();
   const config = retentionConfig(dir);
   const store = new ArticleStore(config.articlesPath);
+  const yangonNow = DateTime.now().setZone('Asia/Yangon');
   store.upsertMany([
-    article('expired', '2026-12-20T12:00:00.000+06:30'),
-    article('fresh', '2026-12-23T12:00:00.000+06:30'),
+    article('expired', yangonNow.minus({ days: 4 }).toISO()),
+    article('fresh', yangonNow.minus({ days: 1 }).toISO()),
   ]);
   const github = createGithubMock();
   const telegramPosts = [];
   const tick = await runNewsTick({
     config,
     skipGuard: true,
-    now: NOW,
+    now: yangonNow,
     httpGet: async () => {
       throw new Error('rss timeout');
     },

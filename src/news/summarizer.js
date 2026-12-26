@@ -65,9 +65,15 @@ async function callOpenAiRewrite({ article, config, httpPost }) {
   return parsed;
 }
 
+function translationEnabled(config) {
+  return Boolean(config?.aiRewriteEnabled) && Boolean(config?.openaiApiKey);
+}
+
 async function summarizeArticle(article, { config, policy, httpPost, log } = {}) {
   const sourcePolicy = policy || config?.sourcePolicies?.[article.source];
-  const rewriteAllowed = Boolean(sourcePolicy?.rewriteAllowed) && Boolean(config?.aiRewriteEnabled);
+  // NEWS_AI_REWRITE_ENABLED is the operator switch. Original English stays in
+  // title/summary; Myanmar is stored as an overlay for the app.
+  const rewriteAllowed = translationEnabled(config);
 
   if (!rewriteAllowed) {
     return skippedRewrite(article, sourcePolicy);
@@ -104,4 +110,5 @@ module.exports = {
   summarizeArticle,
   skippedRewrite,
   callOpenAiRewrite,
+  translationEnabled,
 };

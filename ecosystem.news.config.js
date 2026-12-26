@@ -21,7 +21,7 @@ module.exports = {
         NEWS_MIN_FREE_RAM_MB: '120',
         NEWS_MAX_RAM_USED_PCT: '80',
         NEWS_HEALTH_URL: 'http://127.0.0.1:3000/api/health',
-        NEWS_AI_REWRITE_ENABLED: 'false',
+        NEWS_MAX_TRANSLATIONS_PER_RUN: '6',
         NEWS_TELEGRAM_ENABLED: 'false',
         NEWS_GITHUB_ENABLED: 'false',
         NEWS_FCM_ENABLED: 'false',

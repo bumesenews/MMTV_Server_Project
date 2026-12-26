@@ -394,7 +394,7 @@ async function run() {
     config: testConfig(tempDir()),
     policy: SOURCE_POLICIES.espn,
   });
-  assert('translation stays skipped without source permission', skipped.translationStatus === 'skipped_source_terms' && skipped.aiCalled === false);
+  assert('translation stays skipped when rewrite is disabled', skipped.translationStatus === 'skipped_source_terms' && skipped.aiCalled === false);
 
   console.log('Isolation');
   const newsDir = path.join(__dirname, '..', 'src', 'news');

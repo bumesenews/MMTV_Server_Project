@@ -164,7 +164,7 @@ async function run() {
     config: testConfig(dir),
     policy: SOURCE_POLICIES.espn,
   });
-  assert('ESPN rewrite is skipped', skipped.translationStatus === 'skipped_source_terms' && skipped.aiCalled === false);
+  assert('ESPN rewrite is skipped when translation is off', skipped.translationStatus === 'skipped_source_terms' && skipped.aiCalled === false);
   assert('original ESPN title is preserved', skipped.title === espnArticles[0].originalTitle);
   const quality = qualityCheck(
     { ...espnArticles[0], ...standard, attribution: 'ESPN', sourceName: 'ESPN' },
@@ -178,15 +178,24 @@ async function run() {
   assert('quality check rejects rewritten title', rewrittenQuality.ok === false);
 
   let aiCalled = false;
-  const gated = await summarizeArticle(espnArticles[0], {
+  const translated = await summarizeArticle(espnArticles[0], {
     config: { ...testConfig(dir), aiRewriteEnabled: true, openaiApiKey: 'test-key' },
     policy: SOURCE_POLICIES.espn,
     httpPost: async () => {
       aiCalled = true;
-      return { data: { choices: [{ message: { content: '{}' } }] } };
+      return {
+        data: {
+          choices: [{ message: { content: JSON.stringify({
+            myanmarTitle: 'ရော်နယ်ဒို ဂိုး ၉၉၂',
+            myanmarSummary: 'အယ်လ် နာဆာ အနိုင်ရသည်။',
+          }) } }],
+        },
+      };
     },
   });
-  assert('OpenAI is not called when source terms forbid rewrite', aiCalled === false && gated.aiCalled === false);
+  assert('OpenAI translates ESPN when rewrite is enabled', aiCalled === true && translated.translationStatus === 'ok');
+  assert('translated ESPN keeps the original English title', translated.title === espnArticles[0].originalTitle);
+  assert('translated ESPN stores Myanmar title', translated.myanmarTitle === 'ရော်နယ်ဒို ဂိုး ၉၉၂');
 
   console.log('Local JSON publishing');
   const newsPath = path.join(dir, 'news.json');

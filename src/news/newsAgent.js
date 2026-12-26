@@ -200,6 +200,82 @@ async function processOneArticle(raw, { config, store, retryQueue, log, httpPost
   };
 }
 
+function needsMyanmarTranslation(article, translations = {}) {
+  if (!article?.id || isManualArticle(article)) return false;
+  if (translations?.[article.id]?.myanmarTitle && translations?.[article.id]?.myanmarSummary) {
+    return false;
+  }
+  const title = String(article.myanmarTitle || '').trim();
+  const summary = String(article.myanmarSummary || '').trim();
+  return !title || !summary;
+}
+
+async function translateMissingArticles({
+  config,
+  articleStore,
+  log,
+  httpPost,
+  beforeOperation,
+} = {}) {
+  if (!config?.aiRewriteEnabled || !config?.openaiApiKey) {
+    return { translated: 0, attempted: 0, paused: false };
+  }
+
+  const translationState = loadTranslationStore(config.translationsPath);
+  if (!translationState.ok) {
+    log?.warn?.('News translation backfill skipped; manual translations unreadable', {
+      error: translationState.error,
+    });
+    return { translated: 0, attempted: 0, paused: false };
+  }
+
+  const pending = (articleStore.articles || [])
+    .filter((article) => needsMyanmarTranslation(article, translationState.translations))
+    .slice(0, config.maxTranslationsPerRun);
+
+  let translated = 0;
+  for (const article of pending) {
+    if (typeof beforeOperation === 'function') {
+      const guard = await beforeOperation(`translate:${article.id}`);
+      if (guard && guard.allowed === false) {
+        return { translated, attempted: pending.length, paused: true, reason: guard.reason, stage: `translate:${article.id}` };
+      }
+    }
+
+    const summary = await summarizeArticle(article, {
+      config,
+      policy: config.sourcePolicies[article.source],
+      httpPost,
+      log,
+    });
+    if (summary.translationStatus !== 'ok') continue;
+
+    const enriched = {
+      ...article,
+      title: article.originalTitle || article.title,
+      summary: article.originalSummary || article.summary,
+      myanmarTitle: summary.myanmarTitle,
+      myanmarSummary: summary.myanmarSummary,
+      language: 'my',
+      translationStatus: 'ok',
+      rewriteAllowed: true,
+      aiCalled: true,
+    };
+    const quality = qualityCheck(enriched, summary);
+    if (!quality.ok) {
+      log?.warn?.('Translated article failed quality check', {
+        articleId: article.id,
+        errors: quality.errors,
+      });
+      continue;
+    }
+    articleStore.upsertMany([enriched]);
+    translated += 1;
+  }
+
+  return { translated, attempted: pending.length, paused: false };
+}
+
 async function runNewsTick({
   config,
   log = logger,
@@ -335,6 +411,22 @@ async function runNewsTickLocked({
 
   if (!collected.ok && retryArticles.length === 0) {
     log.warn('News collection failed', { attempts: collected.attempts, error: collected.error });
+    const translation = await translateMissingArticles({
+      config,
+      articleStore,
+      log,
+      httpPost,
+      beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
+    });
+    if (translation.paused) {
+      return pausedTickResult({
+        store,
+        articleStore,
+        reason: translation.reason,
+        stage: translation.stage,
+        collected,
+      });
+    }
     const publishGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_publication' });
     if (!publishGuard.allowed) {
       return pausedTickResult({
@@ -352,7 +444,7 @@ async function runNewsTickLocked({
       existingFeed,
       sourceUsed: existingFeed.articles[0]?.source || null,
       now,
-      storedCount: 0,
+      storedCount: translation.translated,
     });
     const deliveryGuard = await recheckLivePriority({ ...guardArgs, stage: 'delivery' });
     if (!deliveryGuard.allowed) {
@@ -495,6 +587,25 @@ async function runNewsTickLocked({
 
   persistCompletedArticles(articleStore, stored);
 
+  const translation = await translateMissingArticles({
+    config,
+    articleStore,
+    log,
+    httpPost,
+    beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
+  });
+  if (translation.paused) {
+    return pausedTickResult({
+      store,
+      articleStore,
+      stored,
+      processed,
+      reason: translation.reason,
+      stage: translation.stage,
+      collected,
+    });
+  }
+
   const publishGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_publication' });
   if (!publishGuard.allowed) {
     return pausedTickResult({
@@ -515,7 +626,7 @@ async function runNewsTickLocked({
     existingFeed,
     sourceUsed: collected.source?.id || existingFeed.articles[0]?.source || null,
     now,
-    storedCount: stored.length,
+    storedCount: stored.length + translation.translated,
   });
   const feed = rebuilt.feed;
   const rewritten = rebuilt.rewritten;
@@ -597,7 +708,7 @@ async function runNewsTickLocked({
   store.pruneSeen({ maxSeen: config.maxSeenArticles, keepIds: retryQueue.pendingIds() });
   usageStore.recordTick({
     stored: stored.length,
-    openaiCalls: stored.filter((article) => article.aiCalled).length,
+    openaiCalls: stored.filter((article) => article.aiCalled).length + translation.translated,
   });
 
   store.markRun({
@@ -616,6 +727,7 @@ async function runNewsTickLocked({
     stored: stored.length,
     feedCount: feed?.count ?? existingFeed.articles.length,
     rewritten,
+    translated: translation.translated,
     github: delivery?.github?.reason || null,
     telegramSent: delivery?.telegram?.sent || 0,
     pushSent: delivery?.push?.sent || 0,
@@ -671,13 +783,25 @@ function rebuildPublicFeedIfNeeded({
     translations.translations,
     existingFeed.articles
   );
+  const unpublishedAiTranslation = (articleStore.articles || []).some((article) => {
+    const published = (existingFeed.articles || []).find((item) => item.id === article.id);
+    if (!published) return false;
+    const storedTitle = String(article.myanmarTitle || '').trim();
+    const storedSummary = String(article.myanmarSummary || '').trim();
+    if (!storedTitle || !storedSummary) return false;
+    return (
+      storedTitle !== String(published.myanmarTitle || '').trim() ||
+      storedSummary !== String(published.myanmarSummary || '').trim()
+    );
+  });
   const shouldRewrite =
     storedCount > 0 ||
     existingFeed.missing ||
     needsCleanup ||
     unpublishedLocal ||
     unpublishedManual ||
-    unpublishedTranslation;
+    unpublishedTranslation ||
+    unpublishedAiTranslation;
   if (!shouldRewrite) {
     return { feed: existingFeed.feed, rewritten: false, cleaned: false };
   }
@@ -755,4 +879,6 @@ module.exports = {
   rebuildPublicFeedIfNeeded,
   isTickInProgress,
   recheckLivePriority,
+  translateMissingArticles,
+  needsMyanmarTranslation,
 };
