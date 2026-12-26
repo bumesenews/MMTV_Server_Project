@@ -108,7 +108,6 @@ async function main() {
   const delivery = buildDeliveryBundle({
     matchesPayload: payload,
     highlights: extras.highlights,
-    channels: extras.channels,
   });
   const { previous: prevDelivery } = cache.saveDeliveryBundle(delivery);
 

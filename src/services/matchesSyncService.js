@@ -11,9 +11,9 @@ const {
   resolveAutoClockStatus,
 } = require('../utils/autoLiveStatus');
 
-/** Seconds after kickoff before a match is removed from matches.json (2 hours). */
+/** Seconds after kickoff before a match is removed from matches.json (3 hours). */
 const MATCH_EXPIRE_AFTER_SEC = Number(
-  process.env.MATCH_EXPIRE_AFTER_SEC || MATCH_LIVE_DURATION_MIN * 60 || 7200
+  process.env.MATCH_EXPIRE_AFTER_SEC || MATCH_LIVE_DURATION_MIN * 60 || 10800
 );
 
 /**
@@ -24,7 +24,7 @@ function kickoffUnixSeconds(match) {
 }
 
 /**
- * True when currentTime > kickoffTimestamp + 7200 (kickoff + 2 hours).
+ * True when currentTime > kickoffTimestamp + 10800 (kickoff + 3 hours).
  */
 function isMatchExpired(match, nowSec = Math.floor(Date.now() / 1000)) {
   const kick = kickoffUnixSeconds(match);
@@ -34,7 +34,7 @@ function isMatchExpired(match, nowSec = Math.floor(Date.now() / 1000)) {
 
 /**
  * True when the match has reached End.
- * No stream ends at kickoff+30. A valid stream ends at kickoff+2h.
+ * No stream ends at kickoff+30. A valid stream ends at kickoff+3h.
  * A locked End status is removed as well. Locked non-End stays until the time backstop.
  */
 function isMatchEnded(match, nowSec = Math.floor(Date.now() / 1000)) {
@@ -47,7 +47,7 @@ function isMatchEnded(match, nowSec = Math.floor(Date.now() / 1000)) {
 
 /**
  * Drop a SecondLive row when its status is End.
- * Also drop anything still present after kickoff + 2 hours.
+ * Also drop anything still present after kickoff + 3 hours.
  */
 function filterExpiredMatches(matches, nowSec = Math.floor(Date.now() / 1000)) {
   const list = Array.isArray(matches) ? matches : [];
@@ -545,7 +545,7 @@ function matchAllowedOnCurrentList(match, normalizer) {
 /**
  * Full matches.json sync step (before local save + GitHub PUT):
  * 1) Read existing matches
- * 2) Remove matches whose status is End, and anything past kickoff + 2h
+ * 2) Remove matches whose status is End, and anything past kickoff + 3h
  * 3) Merge newly found valid streams / matches
  * 4) Repair false EPL league labels / drop irreparable ones
  * 5) Report whether content actually changed
@@ -628,7 +628,7 @@ function readExistingMatches(cache) {
   return Array.isArray(current?.matches) ? current.matches : [];
 }
 
-/** True when an empty matches.json is the result of kickoff+2h cleanup, not a failed scrape. */
+/** True when an empty matches.json is the result of kickoff+3h cleanup, not a failed scrape. */
 function allowEmptyMatchesFeed(sync) {
   return Boolean(
     sync &&

@@ -23,9 +23,7 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
       req.method === 'GET' &&
       (req.path === '/matches' ||
         req.path.startsWith('/flutter/') ||
-        req.path === '/highlights' ||
-        req.path === '/channels' ||
-        req.path === '/tips')
+        req.path === '/highlights')
     ) {
       return true;
     }
@@ -63,7 +61,6 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
         highlight1: '/flutter/highlight1.json',
         highlight2: '/flutter/highlight2.json',
         results: '/flutter/results.json',
-        tips: '/flutter/tips.json',
         appVersion: '/flutter/app-version.json',
       },
       endpoints: [
@@ -74,7 +71,6 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
         'GET /flutter/highlight1.json',
         'GET /flutter/highlight2.json',
         'GET /flutter/results.json',
-        'GET /flutter/tips.json',
         'GET /flutter/app-version.json',
         'POST /api/pipeline/run',
         'POST /api/admin/auth/login',
@@ -121,11 +117,6 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
   app.get('/flutter/highlights.json', (req, res) => {
     if (!publicJson && !requireApiKey(req, res)) return;
     return sendDelivery(res, 'highlight');
-  });
-
-  app.get('/flutter/tips.json', (req, res) => {
-    if (!publicJson && !requireApiKey(req, res)) return;
-    return sendDelivery(res, 'tips');
   });
 
   app.get('/flutter/app-version.json', (req, res) => {

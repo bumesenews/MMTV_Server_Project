@@ -1494,7 +1494,6 @@
   const FEED_TABS = [
     { key: 'highlight1', label: 'Highlight 1', file: 'highlight1.json', scraper: '/pipeline/highlights' },
     { key: 'highlight2', label: 'Highlight 2', file: 'highlight2.json', scraper: '/pipeline/highlights' },
-    { key: 'tips', label: 'Tips', file: 'tips.json', scraper: '/pipeline/tips' },
     { key: 'results', label: 'Results', file: 'results.json', scraper: '/pipeline/results' },
   ];
 
@@ -1572,11 +1571,9 @@
         </div>
         <textarea id="feed-json" spellcheck="false" style="width:100%;min-height:420px;font-family:ui-monospace,monospace;font-size:0.82rem;line-height:1.4;padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:inherit"></textarea>
         <p class="muted" style="margin-top:8px">
-          ${active === 'tips'
-            ? 'Paste the full tips object with <code>today</code> and <code>tomorrow</code> sections.'
-            : active === 'results'
-              ? 'Paste the full results object with a <code>results</code> array.'
-              : 'Paste the full highlight object with a <code>highlights</code> array, or just the highlights array.'}
+          ${active === 'results'
+            ? 'Paste the full results object with a <code>results</code> array.'
+            : 'Paste the full highlight object with a <code>highlights</code> array, or just the highlights array.'}
         </p>
       </div>`;
 

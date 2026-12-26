@@ -19,10 +19,10 @@ const {
  * Same Auto clock as MainLive:
  * - before kickoff−lead, no Live yet → Scheduled
  * - a valid stream URL does not make the match Live early
- * - kickoff−5 and a valid stream URL, until kickoff+2h → LIVE
+ * - kickoff−5 and a valid stream URL, until kickoff+3h → LIVE
  * - no valid stream URL stays PREPARING_STREAM, including after kickoff
  * - no valid stream URL at kickoff+30 → END
- * - current ≥ kickoff+2h → END (streams stripped)
+ * - current ≥ kickoff+3h → END (streams stripped)
  */
 function hasPlayableStream(match) {
   if (String(match?.streamUrl || '').trim()) return true;

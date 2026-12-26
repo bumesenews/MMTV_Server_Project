@@ -237,7 +237,7 @@ async function run() {
   assert('05:00 Yangon is outside the News work window', isPeakHour(beforeWindow, config) === true);
   assert('06:00 Yangon starts the News work window', isPeakHour(windowStart, config) === false);
   assert('16:00 Yangon ends the News work window', isPeakHour(windowEnd, config) === true);
-  assert('News cron stays inside 06:00-16:00 Yangon', config.cron === '20 6,9,12,15 * * *');
+  assert('News cron stays inside 06:00-16:00 Yangon', config.cron === '40 6,9,12,15 * * *');
   assert('live matches pause news', liveJobsBusy({ running: true }).busy === true);
   assert('highlight playback pause news', liveJobsBusy({ locks: { highlightPlayback: { active: true } } }).busy === true);
 

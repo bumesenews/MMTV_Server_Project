@@ -49,7 +49,7 @@ function loadNewsConfig(env = process.env) {
     deliveryPath: path.join(dataDir, 'delivery.json'),
     usagePath: path.join(dataDir, 'usage.json'),
     timezone: env.TZ || 'Asia/Yangon',
-    cron: env.NEWS_CRON || '20 6,9,12,15 * * *',
+    cron: env.NEWS_CRON || '40 6,9,12,15 * * *',
     httpTimeoutMs: envNumber(env.NEWS_HTTP_TIMEOUT_MS, 15000),
     aiTimeoutMs: envNumber(env.NEWS_AI_TIMEOUT_MS, 60000),
     maxArticlesPerRun: Math.max(1, envNumber(env.NEWS_MAX_ARTICLES_PER_RUN, 3)),

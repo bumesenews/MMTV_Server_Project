@@ -94,10 +94,9 @@ function buildLiveHealthSnapshot(pipeline, { now = new Date() } = {}) {
     generatedAt,
     lastRun: pipeline?.lastRun ?? null,
     lastHighlightRun: pipeline?.lastHighlightRun ?? null,
-    lastTipsRun: pipeline?.lastTipsRun ?? null,
     running: pipeline?.running,
     highlightRunning: pipeline?.highlightRunning,
-    tipsRunning: pipeline?.tipsRunning,
+    newsRunning: pipeline?.newsRunning,
   };
 
   if (!pipeline || typeof pipeline !== 'object') {
@@ -116,8 +115,8 @@ function buildLiveHealthSnapshot(pipeline, { now = new Date() } = {}) {
     running: readBooleanFlag(pipeline.running),
     highlightRunning: readBooleanFlag(pipeline.highlightRunning),
     playbackRunning: readBooleanFlag(pipeline.playbackRunning),
-    tipsRunning: readBooleanFlag(pipeline.tipsRunning),
     resultsRunning: readBooleanFlag(pipeline.resultsRunning),
+    newsRunning: readBooleanFlag(pipeline.newsRunning),
     expiring: readBooleanFlag(pipeline._expiring),
     drainingQueued: readBooleanFlag(pipeline._drainingQueued),
   };
@@ -131,7 +130,6 @@ function buildLiveHealthSnapshot(pipeline, { now = new Date() } = {}) {
     matches: readBooleanFlag(pipeline._pendingMatches),
     forceStreamCheck: readBooleanFlag(pipeline._pendingForceStreamCheck),
     highlights: readBooleanFlag(pipeline._pendingHighlights),
-    tips: readBooleanFlag(pipeline._pendingTips),
     mainLive: mainLive.valid ? mainLive.mainLivePending : null,
   };
   const missingPending = Object.entries(pending).find(([, value]) => value == null);
@@ -142,7 +140,7 @@ function buildLiveHealthSnapshot(pipeline, { now = new Date() } = {}) {
       isBoolean(locks.pipeline?.active) &&
       isBoolean(locks.highlight?.active) &&
       isBoolean(locks.highlightPlayback?.active) &&
-      isBoolean(locks.tips?.active)
+      isBoolean(locks.news?.active)
   );
 
   const liveStatusValid = Boolean(
@@ -160,8 +158,8 @@ function buildLiveHealthSnapshot(pipeline, { now = new Date() } = {}) {
     running: requiredFlags.running,
     highlightRunning: requiredFlags.highlightRunning,
     playbackRunning: requiredFlags.playbackRunning,
-    tipsRunning: requiredFlags.tipsRunning,
     resultsRunning: requiredFlags.resultsRunning,
+    newsRunning: requiredFlags.newsRunning,
     mainLiveRunning: mainLive.valid ? mainLive.mainLiveRunning : null,
     mainLivePending: mainLive.valid ? mainLive.mainLivePending : null,
     domainMonitorRunning: domain.valid ? domain.domainMonitorRunning : null,

@@ -104,6 +104,14 @@ async function main() {
     return;
   }
 
+  const standalone = process.argv.includes('--standalone');
+  if (!standalone) {
+    logger.warn(
+      'News cron now runs inside football-streaming. Not arming a second news process. Use --once for a manual tick, or --standalone only for isolated staging.'
+    );
+    return;
+  }
+
   if (!cron.validate(config.cron)) {
     throw new Error(`Invalid NEWS_CRON: ${config.cron}`);
   }
@@ -121,6 +129,7 @@ async function main() {
   logger.info('Football News Agent scheduler armed', {
     cron: config.cron,
     timezone: config.timezone,
+    standalone: true,
   });
 }
 

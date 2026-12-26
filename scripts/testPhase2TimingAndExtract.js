@@ -169,7 +169,7 @@ console.log('\n=== Phase 2: Admin URL −30/−15 extract eligible ===');
   }
 }
 
-console.log('\n=== Phase 2: LIVE catch-up + +2h cutoff ===');
+console.log('\n=== Phase 2: LIVE catch-up + +3h cutoff ===');
 {
   const engine = engineStub();
   let live = fixtureAt(-20);
@@ -184,11 +184,11 @@ console.log('\n=== Phase 2: LIVE catch-up + +2h cutoff ===');
   let late = fixtureAt(-(MATCH_LIVE_DURATION_MIN + 1));
   late = applyAdminMatchUrl(late, 'cakhia', 'https://cakhia.example/match/late');
   assert(
-    'After +2h: extract not eligible',
+    'After +3h: extract not eligible',
     isStreamExtractEligible(late.kickoff) === false
   );
   assert(
-    'After +2h: force still blocked',
+    'After +3h: force still blocked',
     engine.shouldExtractStreams(late, { force: true }) === false
   );
 }

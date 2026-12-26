@@ -204,9 +204,7 @@ async function run() {
   );
 
   const pendingHighlights = liveJobsBusy(freshIdle({ pending: { highlights: true } }));
-  const pendingTips = liveJobsBusy(freshIdle({ pending: { tips: true } }));
   assert('pending highlights pause News', pendingHighlights.busy === true && pendingHighlights.reason === 'pending_highlights');
-  assert('pending tips pause News', pendingTips.busy === true && pendingTips.reason === 'pending_tips');
 
   const lowRam = await evaluateResourceGuard({
     config: guardConfig,
@@ -257,10 +255,10 @@ async function run() {
     httpGet: routedGet({
       config: rssConfig,
       counters: rssCounters,
-      healthForCall: ({ call }) => (call === 1 ? freshIdle() : freshIdle({ tipsRunning: true })),
+      healthForCall: ({ call }) => (call === 1 ? freshIdle() : freshIdle({ resultsRunning: true })),
     }),
   });
-  assert('Live becoming busy before RSS pauses News', rssPause.paused === true && rssPause.reason === 'tips_running');
+  assert('Live becoming busy before RSS pauses News', rssPause.paused === true && rssPause.reason === 'results_running');
   assert('Live becoming busy before RSS starts no RSS request', rssCounters.rss === 0);
   assert('pause before RSS records a stage', String(rssPause.stage || '').startsWith('rss'));
 

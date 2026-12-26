@@ -31,7 +31,7 @@
     "test:news-long": "node scripts/testNewsLongSummary.js",
     "test:news-rss": "node scripts/testNewsRssLive.js",
     "news:once": "node src/news/index.js --once",
-    "news:start": "node src/news/index.js",
+    "news:start": "node src/news/index.js --standalone",
     "pm2:start": "pm2 start ecosystem.config.js",
     "pm2:stop": "pm2 stop football-streaming",
     "pm2:restart": "pm2 restart football-streaming",

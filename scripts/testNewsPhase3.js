@@ -212,13 +212,13 @@ async function run() {
   });
   assert('live matches job pauses news', liveJobs.allowed === false && liveJobs.reason === 'matches_running');
 
-  const tipsJob = await evaluateResourceGuard({
+  const resultsJob = await evaluateResourceGuard({
     config: guardConfig,
     now: morning,
     osModule: healthyOs(),
-    httpGet: async () => ({ data: { ok: true, running: false, tipsRunning: true, memoryMb: 90 } }),
+    httpGet: async () => ({ data: { ok: true, running: false, resultsRunning: true, memoryMb: 90 } }),
   });
-  assert('tips job pauses news', tipsJob.allowed === false && tipsJob.reason === 'tips_running');
+  assert('results job pauses news', resultsJob.allowed === false && resultsJob.reason === 'results_running');
 
   const playbackJob = await evaluateResourceGuard({
     config: guardConfig,

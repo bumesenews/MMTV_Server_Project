@@ -165,7 +165,7 @@ function isKickoffStarted(kickoff, nowSec = nowUtcUnixSeconds()) {
 /** Legacy alias — second pre-kickoff Match URL checkpoint. */
 const STREAM_RETRY_LEAD_MIN = MATCH_URL_SEARCH_SLOTS[1]?.maxInclusive || 45;
 /** Match stays LIVE until this many minutes after kickoff; then END + drop streams. */
-const MATCH_LIVE_DURATION_MIN = 120;
+const MATCH_LIVE_DURATION_MIN = 180;
 /**
  * Max |FotMob kickoff − streaming URL kickoff| (minutes) after both are in
  * the canonical timezone (Asia/Yangon). Configurable via MATCH_TIME_TOLERANCE_MIN.
@@ -243,7 +243,7 @@ function getCheckIntervalMinutes(kickoff, status, nowSec = nowUtcUnixSeconds()) 
   const mins = minutesUntilKickoff(kickoff, nowSec);
   if (mins === null) return 30;
 
-  // After stream search stop (+30) but before END (+120): light status refresh only
+  // After stream search stop (+30) but before END (+180): light status refresh only
   if (mins <= -STREAM_SEARCH_STOP_AFTER_MIN) {
     if (status === 'LIVE' || status === 'PREPARING_STREAM') return 5;
     return null;
@@ -262,8 +262,8 @@ function getCheckIntervalMinutes(kickoff, status, nowSec = nowUtcUnixSeconds()) 
  *
  * Scheduled → more than MATCH_URL_LEAD_MIN before kickoff
  * PREPARING → kickoff−lead .. kickoff
- * POST_KICKOFF / LIVE window → kickoff .. kickoff+120m
- * END → after +120m
+ * POST_KICKOFF / LIVE window → kickoff .. kickoff+180m
+ * END → after +180m
  */
 function resolveFixtureStatus(kickoff, nowSec = nowUtcUnixSeconds()) {
   const kickSec = toUtcUnixSeconds(kickoff);

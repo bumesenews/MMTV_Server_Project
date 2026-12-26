@@ -93,11 +93,20 @@ async function recheckLivePriority({
   now,
   osModule,
   httpGet,
+  getHealth,
+  ignoreNewsRunning,
   log,
   stage,
 }) {
   if (skipGuard) return { allowed: true, reason: 'skipped_guard', stage };
-  const guard = await evaluateResourceGuard({ config, now, osModule, httpGet });
+  const guard = await evaluateResourceGuard({
+    config,
+    now,
+    osModule,
+    httpGet,
+    getHealth,
+    ignoreNewsRunning,
+  });
   if (!guard.allowed) {
     log.info('News Agent paused', { reason: guard.reason, stage, ram: guard.ram });
     return { ...guard, allowed: false, stage };
@@ -346,6 +355,8 @@ async function runNewsTick({
   now,
   osModule,
   skipGuard = false,
+  getHealth,
+  ignoreNewsRunning = false,
 } = {}) {
   if (tickInProgress) {
     log.info('News tick skipped because another tick is already running');
@@ -373,6 +384,8 @@ async function runNewsTick({
       now,
       osModule,
       skipGuard,
+      getHealth,
+      ignoreNewsRunning,
     });
   } finally {
     tickInProgress = false;
@@ -391,6 +404,8 @@ async function runNewsTickLocked({
   now,
   osModule,
   skipGuard = false,
+  getHealth,
+  ignoreNewsRunning = false,
 } = {}) {
   const store = new DuplicateStore(config.statePath);
   const retryQueue = new RetryQueue(config.retryPath, {
@@ -427,7 +442,16 @@ async function runNewsTickLocked({
   articleStore.prune({ now });
   if (!articleStore.corrupt) articleStore.save();
 
-  const guardArgs = { skipGuard, config, now, osModule, httpGet, log };
+  const guardArgs = {
+    skipGuard,
+    config,
+    now,
+    osModule,
+    httpGet,
+    getHealth,
+    ignoreNewsRunning,
+    log,
+  };
   const startGuard = await recheckLivePriority({ ...guardArgs, stage: 'tick_start' });
   if (!startGuard.allowed) {
     return pausedTickResult({

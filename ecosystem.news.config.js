@@ -1,8 +1,11 @@
+// Production news now runs inside football-streaming on NEWS_CRON.
+// Keep this file only for isolated staging with: node src/news/index.js --standalone
 module.exports = {
   apps: [
     {
       name: 'football-news',
       script: 'src/news/index.js',
+      args: '--standalone',
       instances: 1,
       exec_mode: 'fork',
       watch: false,
@@ -11,7 +14,7 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         TZ: 'Asia/Yangon',
-        NEWS_CRON: '20 6,9,12,15 * * *',
+        NEWS_CRON: '40 6,9,12,15 * * *',
         NEWS_PEAK_START_HOUR: '16',
         NEWS_PEAK_END_HOUR: '6',
         NEWS_HTTP_TIMEOUT_MS: '15000',

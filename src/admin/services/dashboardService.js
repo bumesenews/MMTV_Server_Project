@@ -128,7 +128,6 @@ class DashboardService {
           ? this.pipeline.getRuntimeDiagnostics()
           : {
               running: Boolean(this.pipeline.running),
-              tipsRunning: Boolean(this.pipeline.tipsRunning),
               highlightRunning: Boolean(this.pipeline.highlightRunning),
             },
       lastGithubUpload: this.publish.lastGithub || payload?.meta?.lastGithub || current?.meta?.lastGithub || null,

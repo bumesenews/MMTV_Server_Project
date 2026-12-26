@@ -5,7 +5,7 @@ const LIVE_BEFORE_MIN = 5;
 /** No valid stream URL by this many minutes after kickoff → END. */
 const NO_STREAM_END_AFTER_MIN = 30;
 /** A match that already has a valid stream URL stays Live until this many minutes after kickoff. */
-const LIVE_UNTIL_AFTER_MIN = 120;
+const LIVE_UNTIL_AFTER_MIN = 180;
 
 function streamRowIsValid(stream) {
   if (!stream || !String(stream.url || '').trim()) return false;
@@ -26,7 +26,7 @@ function hasValidStreamUrl(match) {
  * Shared Auto status for MainLive and SecondLive.
  * LIVE only when now >= kickoff−5 and a valid stream URL exists.
  * No valid stream stays PREPARING through kickoff, then END at kickoff+30.
- * A valid stream stays LIVE until kickoff+2h.
+ * A valid stream stays LIVE until kickoff+3h.
  */
 function resolveAutoClockStatus(kickSec, nowSec, match, preparingLeadMin) {
   const preparingFrom = kickSec - preparingLeadMin * 60;

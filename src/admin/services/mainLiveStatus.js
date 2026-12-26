@@ -12,7 +12,7 @@ const {
 
 /** Same clock as SecondLive. Live from kickoff−5 only with a valid stream URL. */
 const MAINLIVE_STATUS_LIVE_BEFORE_MIN = LIVE_BEFORE_MIN;
-/** A valid stream stays Live until kickoff+2h. No stream ends at kickoff+30. */
+/** A valid stream stays Live until kickoff+3h. No stream ends at kickoff+30. */
 const MAINLIVE_STATUS_END_AFTER_MIN = LIVE_UNTIL_AFTER_MIN;
 
 /**
@@ -30,7 +30,7 @@ function isMainLiveAutoStatusEligible(kickoff) {
  * Scheduled → PREPARING_STREAM → LIVE → END.
  * LIVE only when the clock has reached kickoff−5 and a valid stream URL exists.
  * No valid stream stays Preparing after kickoff, then END at kickoff+30.
- * A valid stream stays Live until kickoff+2h.
+ * A valid stream stays Live until kickoff+3h.
  * statusLocked matches keep the admin-set status.
  */
 function resolveMainLiveAutoStatus(match, options = {}) {

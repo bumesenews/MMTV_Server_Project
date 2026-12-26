@@ -120,10 +120,10 @@ assert.strictEqual(
 assert.strictEqual(
   resolveMainLiveAutoStatus(
     { ...withStream, status: 'LIVE' },
-    { nowSec: kick2000Sec + 119 * 60 }
+    { nowSec: kick2000Sec + 179 * 60 }
   ),
   'LIVE',
-  'still Live just before 2 hours when a stream URL exists'
+  'still Live just before 3 hours when a stream URL exists'
 );
 assert.strictEqual(
   resolveMainLiveAutoStatus(
@@ -144,13 +144,13 @@ assert.strictEqual(
 assert.strictEqual(
   resolveMainLiveAutoStatus(
     { status: 'LIVE', statusLocked: false, kickoff: kick2000, streams: [] },
-    { nowSec: kick2000Sec + 120 * 60 }
+    { nowSec: kick2000Sec + 180 * 60 }
   ),
   'END',
-  'End 2 hours after kickoff'
+  'End 3 hours after kickoff'
 );
 
-// 2:00 AM kickoff → Live at 1:55 AM, End at 4:00 AM
+// 2:00 AM kickoff → Live at 1:55 AM, End at 5:00 AM
 const kick0200 = yangonKickoffIso(2, 0);
 const kick0200Sec = Math.floor(new Date(kick0200).getTime() / 1000);
 assert.strictEqual(
@@ -176,7 +176,7 @@ assert.strictEqual(
 assert.strictEqual(
   resolveMainLiveAutoStatus(
     { status: 'LIVE', statusLocked: false, kickoff: kick0200, streams: [] },
-    { nowSec: kick0200Sec + 2 * 60 * 60 }
+    { nowSec: kick0200Sec + 3 * 60 * 60 }
   ),
   'END'
 );
@@ -235,7 +235,7 @@ const ended = svc.create({
   time: '18:00',
   status: 'Scheduled',
 });
-const endAt = Math.floor(new Date(ended.kickoff).getTime() / 1000) + 2 * 60 * 60;
+const endAt = Math.floor(new Date(ended.kickoff).getTime() / 1000) + 3 * 60 * 60;
 svc.update(ended.matchId, { statusLocked: false });
 svc.applyAutoStatuses({ nowSec: endAt });
 assert.strictEqual(svc.get(ended.matchId), null, 'End removes the match from MainLive');

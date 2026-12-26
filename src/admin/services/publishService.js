@@ -20,12 +20,12 @@ const {
 
 /**
  * Applies admin overrides + league filters, writes local cache, uploads GitHub if changed.
- * Publishes Flutter feeds: matches, highlight, results, tips.
+ * Publishes Flutter feeds: matches, highlight, results.
  * mainlive.json is published separately via publishMainLive().
  *
  * matches.json sync before save/GitHub:
  * - read existing delivery matches
- * - drop expired (kickoff + 2h)
+ * - drop expired (kickoff + 3h)
  * - merge newly found valid stream URLs
  * - GitHub PUT only when content actually changed
  */
@@ -196,21 +196,11 @@ class PublishService {
   }
 
   /**
-   * Admin publish for highlight1, highlight2, tips, or results feeds.
+   * Admin publish for highlight1, highlight2, or results feeds.
    */
   async publishFeed(feedKey, rawPayload, { actor = 'admin' } = {}) {
     const key = assertFeedKey(feedKey);
-    let delivery = normalizeFeed(key, rawPayload);
-    if (key === 'tips') {
-      const matches = this.cache.getDelivery('matches')?.matches;
-      if (Array.isArray(matches)) {
-        const { filterTipsToMatchFixtures } = require('../../services/tipsMatchFilter');
-        const { Normalizer } = require('../../utils/normalize');
-        const teams = this.teams?.list?.() || [];
-        const matcher = teams.length ? new Normalizer({ teams }) : this.normalizer;
-        delivery = filterTipsToMatchFixtures(delivery, matches, matcher);
-      }
-    }
+    const delivery = normalizeFeed(key, rawPayload);
     const previous = this.cache.getDelivery(key);
 
     const bundle = { [key]: delivery };
@@ -296,7 +286,7 @@ class PublishService {
   /**
    * @param {object[]} matches - raw/scraper matches (or current cache matches)
    * @param {object} meta
-   * @param {object} extras - { highlights, channels }
+   * @param {object} extras - { highlights }
    */
   async publish(matches, meta = {}, { actor = 'system', extras = {} } = {}) {
     let merged = this.manualMatches
@@ -332,14 +322,13 @@ class PublishService {
     const previous = this.cache.getCurrent();
     const existingMatches = readExistingMatches(this.cache);
 
-    // Sync vs matches.json: expire kickoff+2h, merge new valid streams
+    // Sync vs matches.json: expire kickoff+3h, merge new valid streams
     const sync = syncMatchesForDelivery(existingMatches, withOverrides, {
       normalizer: this.normalizer,
     });
 
     const extrasMerged = {
       highlights: extras.highlights ?? previous?.highlights ?? [],
-      channels: extras.channels ?? previous?.channels ?? [],
     };
 
     // Do not embed full sources.json (domains/selectors/attrs) into matches.json —
@@ -361,7 +350,7 @@ class PublishService {
     );
 
     // Refuse accidental empty scrape overwrite. Allow clearing when every
-    // remaining row was removed as ended or past kickoff+2h, including a
+    // remaining row was removed as ended or past kickoff+3h, including a
     // manual End of the last match still present in the pre-sync list.
     const intentionalEmptyCleanup = allowEmptyMatchesFeed(sync);
     if (
@@ -406,7 +395,6 @@ class PublishService {
     const delivery = buildDeliveryBundle({
       matchesPayload: payloadForDelivery,
       highlights: extrasMerged.highlights,
-      channels: extrasMerged.channels,
     });
 
     const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
@@ -478,7 +466,6 @@ class PublishService {
         actor,
         extras: {
           highlights: current?.highlights || [],
-          channels: current?.channels || [],
         },
       }
     );

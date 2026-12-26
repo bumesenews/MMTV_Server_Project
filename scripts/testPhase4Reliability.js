@@ -320,9 +320,10 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
   assert('TZ Asia/Yangon', ZONE === 'Asia/Yangon');
   assert('Matches */5', DEFAULT_CRONS.PIPELINE_CRON === '*/5 * * * *');
   assert('Highlights 05:00 and 08:00', DEFAULT_CRONS.HIGHLIGHT_CRON === '0 5,8 * * *');
-  assert('Highlight playback 06:00, 12:00, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '0 6,12,16 * * *');
+  assert('Highlight playback 07:40, 13:10, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '40 7 * * *;10 13 * * *;0 16 * * *');
   assert('Results 06:00 and 10:00', DEFAULT_CRONS.RESULTS_CRON === '0 6,10 * * *');
-  assert('Tips 07:00 and 11:00', DEFAULT_CRONS.TIPS_CRON === '0 7,11 * * *');
+  assert('Tips cron removed', DEFAULT_CRONS.TIPS_CRON == null);
+  assert('News 06:40, 09:40, 12:40, 15:40', DEFAULT_CRONS.NEWS_CRON === '40 6,9,12,15 * * *');
   assert('STREAM_EXTRACT_LEAD_MIN 30', STREAM_EXTRACT_LEAD_MIN === 30);
   {
     const k = Math.floor(Date.now() / 1000);
@@ -345,18 +346,18 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
       isStreamExtractEligible(k, k - 60 * 60) === false
     );
     assert(
-      '+2h cutoff',
+      '+3h cutoff',
       isStreamExtractEligible(k, k + (MATCH_LIVE_DURATION_MIN + 1) * 60) === false
     );
     const peak = DateTime.fromObject(
       { year: 2026, month: 9, day: 6, hour: 20 },
       { zone: ZONE }
     );
-    assert('peak excludes Tips', isFootballPeakWindow(peak) === true);
+    assert('peak excludes Highlights', isFootballPeakWindow(peak) === true);
     assert(
       'peak Matches still preferred',
       selectNextHeavyJob(
-        [HEAVY_JOBS.TIPS, HEAVY_JOBS.MATCHES],
+        [HEAVY_JOBS.HIGHLIGHTS, HEAVY_JOBS.MATCHES],
         { when: peak }
       ) === HEAVY_JOBS.MATCHES
     );
@@ -370,22 +371,22 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
     p.lastDiscoveryAt = '2026-09-06T01:00:00.000Z';
     p.lastExtractAt = '2026-09-06T01:01:00.000Z';
     const d = p.getRuntimeDiagnostics();
-    assert('diagnostics has tipsRunning', 'tipsRunning' in d);
+    assert('diagnostics has highlightRunning', 'highlightRunning' in d);
     assert('diagnostics has lock ages', d.locks.pipeline.ageSec >= 4);
     assert('diagnostics has lastDiscoveryAt', d.lastDiscoveryAt != null);
     assert('diagnostics has lastExtractAt', d.lastExtractAt != null);
 
-    p.tipsRunning = true;
-    p._tipsSince = Date.now();
+    p.highlightRunning = true;
+    p._highlightSince = Date.now();
     try {
       throw new Error('sim');
     } catch {
       // simulated job failure
     } finally {
-      p.tipsRunning = false;
-      p._tipsSince = 0;
+      p.highlightRunning = false;
+      p._highlightSince = 0;
     }
-    assert('finally clears tipsRunning', p.tipsRunning === false);
+    assert('finally clears highlightRunning', p.highlightRunning === false);
   }
 
   console.log('\n=== Phase 4: Admin URL before −30 ===');

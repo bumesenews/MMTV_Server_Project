@@ -17,14 +17,12 @@ const { StreamEngine } = require('./streamEngine');
 const { CacheService } = require('./cacheService');
 const { GitHubService } = require('./githubService');
 const { generateFlutterJson } = require('./jsonGenerator');
-const { buildDeliveryBundle, formatTipsDelivery } = require('./deliveryFormats');
-const { filterTipsToMatchFixtures } = require('./tipsMatchFilter');
+const { buildDeliveryBundle } = require('./deliveryFormats');
 const { filterResultsToMatchFixtures } = require('./results/resultsMatchFilter');
 const { enrichMatchState } = require('./statusService');
-const { hasDataChanged, hashPayload } = require('../utils/compare');
+const { hasDataChanged } = require('../utils/compare');
 const { HighlightSource } = require('../sources/highlight');
 const { isDirectMediaUrl } = require('../sources/highlightMedia');
-const { TipsSource, resolveTipsDay } = require('../sources/tips');
 const { buildEngineStreamingSources } = require('../sources/registry');
 const { HighlightManager } = require('./highlightManager');
 const {
@@ -49,31 +47,18 @@ const {
 const { adminMatchFileName } = require('../utils/adminMatch');
 const { decryptMatchesList } = require('../utils/streamUrlCrypto');
 
-function tipsHaveNewData(previous, next) {
-  const count = Number(next?.count) || 0;
-  if (!count) return false;
-  if (!previous) return true;
-  const strip = (value) => {
-    const clone = JSON.parse(JSON.stringify(value));
-    delete clone.scraped_at;
-    delete clone.generatedAt;
-    return clone;
-  };
-  return hashPayload(strip(previous)) !== hashPayload(strip(next));
-}
-
 /**
  * Main AWS processing pipeline (matches.json):
  * Load config → FotMob fixtures every run (today+tomorrow, Asia/Yangon) →
  * kickoff-relative Match URL discovery (−60/−45/−30) then stream extract
- * starting at kickoff−30m; LIVE until +120m, then END and remove the row →
+ * starting at kickoff−30m; LIVE until +180m, then END and remove the row →
  * sync matches.json (remove End rows, merge streams) → GitHub PUT if changed
  *
  * Separate jobs (non-peak — see jobSchedule.DEFAULT_CRONS):
  * - Highlights 05:00 and 08:00 (08:00 collects late 02:30 kickoffs)
  * - Results 06:00, again 10:00 when the 06:00 scrape stored nothing new
- * - Tips 07:00, again 11:00 when the 07:00 scrape stored nothing new
- * - Highlight playback monitor 06:00 / 12:00 / 16:00: verify streams, recover failed URLs, discover at noon
+ * - News 06:40, 09:40, 12:40, 15:40 inside this process (no second PM2 app)
+ * - Highlight playback monitor 07:40 / 13:10 / 16:00: verify streams, recover failed URLs, discover at 13:10
  * Peak 17:00–03:00 Yangon: Matches only among heavy scrapers.
  */
 class Pipeline {
@@ -93,17 +78,16 @@ class Pipeline {
     this.lastRun = null;
     this.lastHighlightRun = null;
     this.lastPlaybackRun = null;
-    this.lastTipsRun = null;
-    this.tipsRunning = false;
     this.resultsRunning = false;
     this._resultsSince = 0;
     this.lastResultsRun = null;
+    this.newsRunning = false;
+    this._newsSince = 0;
+    this.lastNewsRun = null;
+    this._pendingNews = false;
     this._expiring = false;
     this._runningSince = 0;
     this._highlightSince = 0;
-    this._tipsSince = 0;
-    this._pendingTips = false;
-    this._tipsRunOpts = null;
     this._pendingHighlights = false;
     this._highlightRunOpts = null;
     this._pendingMatches = false;
@@ -140,8 +124,8 @@ class Pipeline {
   }
 
   /**
-   * Clear job locks left true after OOM/crash/hang so highlight and tips
-   * are not starved forever behind a dead tipsRunning/highlightRunning flag.
+   * Clear job locks left true after OOM/crash/hang so highlight and news
+   * are not starved forever behind a dead highlightRunning flag.
    */
   _clearStuckJobLocks() {
     const maxMs = this._jobMaxRunMs();
@@ -150,7 +134,8 @@ class Pipeline {
       ['running', '_runningSince', 'pipeline'],
       ['highlightRunning', '_highlightSince', 'highlight'],
       ['playbackRunning', '_playbackSince', 'highlight_playback'],
-      ['tipsRunning', '_tipsSince', 'tips'],
+      ['resultsRunning', '_resultsSince', 'results'],
+      ['newsRunning', '_newsSince', 'news'],
     ];
     for (const [flag, sinceKey, label] of locks) {
       if (!this[flag]) continue;
@@ -195,19 +180,14 @@ class Pipeline {
     return {
       timezone: 'Asia/Yangon',
       running: Boolean(this.running),
-      tipsRunning: Boolean(this.tipsRunning),
       highlightRunning: Boolean(this.highlightRunning),
       playbackRunning: Boolean(this.playbackRunning),
+      newsRunning: Boolean(this.newsRunning),
       locks: {
         pipeline: {
           active: Boolean(this.running),
           since: this._runningSince || null,
           ageSec: lockAge(this._runningSince),
-        },
-        tips: {
-          active: Boolean(this.tipsRunning),
-          since: this._tipsSince || null,
-          ageSec: lockAge(this._tipsSince),
         },
         highlight: {
           active: Boolean(this.highlightRunning),
@@ -219,17 +199,22 @@ class Pipeline {
           since: this._playbackSince || null,
           ageSec: lockAge(this._playbackSince),
         },
+        news: {
+          active: Boolean(this.newsRunning),
+          since: this._newsSince || null,
+          ageSec: lockAge(this._newsSince),
+        },
       },
       pending: {
         matches: Boolean(this._pendingMatches),
         forceStreamCheck: Boolean(this._pendingForceStreamCheck),
         highlights: Boolean(this._pendingHighlights),
-        tips: Boolean(this._pendingTips),
+        news: Boolean(this._pendingNews),
       },
       lastRun: this.lastRun || null,
       lastHighlightRun: this.lastHighlightRun || null,
       lastPlaybackRun: this.lastPlaybackRun || null,
-      lastTipsRun: this.lastTipsRun || null,
+      lastNewsRun: this.lastNewsRun || null,
       lastDiscoveryAt: this.lastDiscoveryAt || null,
       lastDiscoverySummary: this.lastDiscoverySummary || null,
       lastExtractAt: this.lastExtractAt || null,
@@ -413,7 +398,6 @@ class Pipeline {
 
     const extras = {
       highlights: this.cache.getCurrent()?.highlights || [],
-      channels: this.cache.getCurrent()?.channels || [],
     };
 
     // Local state is authoritative when present. Merge remote into local so a
@@ -451,7 +435,6 @@ class Pipeline {
     const delivery = buildDeliveryBundle({
       matchesPayload: cached,
       highlights: extras.highlights,
-      channels: extras.channels,
     });
     this.cache.saveDeliveryBundle(delivery);
     logger.info('Restored matches from GitHub', {
@@ -496,7 +479,6 @@ class Pipeline {
 
       const extras = {
         highlights: this.cache.getCurrent()?.highlights || [],
-        channels: this.cache.getCurrent()?.channels || [],
       };
 
       const sync = syncMatchesForDelivery(existing, [], {
@@ -587,7 +569,6 @@ class Pipeline {
       const delivery = buildDeliveryBundle({
         matchesPayload: cached,
         highlights: extras.highlights,
-        channels: extras.channels,
       });
       const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
       let github = { uploaded: false, reason: 'local_unchanged', feeds: {} };
@@ -637,11 +618,11 @@ class Pipeline {
       logger.warn('Pipeline skip', { reason: 'highlight_running', queued: true });
       return { ok: false, reason: 'highlight_running', queued: true };
     }
-    if (this.tipsRunning) {
+    if (this.newsRunning) {
       this._pendingMatches = true;
       if (forceStreamCheck) this._pendingForceStreamCheck = true;
-      logger.warn('Pipeline skip', { reason: 'tips_running', queued: true });
-      return { ok: false, reason: 'tips_running', queued: true };
+      logger.warn('Pipeline skip', { reason: 'news_running', queued: true });
+      return { ok: false, reason: 'news_running', queued: true };
     }
 
     this.running = true;
@@ -821,7 +802,6 @@ class Pipeline {
         logEvent(events.SCRAPER_SUCCESS, 'Pipeline success', {
           matchCount: published.payload?.matches?.length || 0,
           highlightCount: published.payload?.highlights?.length || 0,
-          channelCount: published.payload?.channels?.length || 0,
           changed: published.changed,
           github: published.github,
           durationMs,
@@ -887,7 +867,6 @@ class Pipeline {
       const delivery = buildDeliveryBundle({
         matchesPayload: cached,
         highlights: extras.highlights || [],
-        channels: extras.channels || [],
       });
       const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
       let githubResult = { uploaded: false, reason: 'local_unchanged', feeds: {} };
@@ -907,11 +886,6 @@ class Pipeline {
         .inspectResult(githubResult)
         .catch(() => {});
 
-      try {
-        await this._alignTipsWithMatches(delivery.matches?.matches || []);
-      } catch (err) {
-        logger.warn('Tips were not aligned to matches.json', { error: err.message });
-      }
       try {
         await this._alignResultsWithMatches(delivery.matches?.matches || []);
       } catch (err) {
@@ -976,7 +950,7 @@ class Pipeline {
         });
       }
       // Only tear down Chromium when no other scrape owns it
-      if (!this.highlightRunning && !this.tipsRunning) {
+      if (!this.highlightRunning) {
         try {
           await this.browser.close();
         } catch {
@@ -1244,7 +1218,6 @@ class Pipeline {
 
     const extras = {
       highlights: current?.highlights || [],
-      channels: current?.channels || [],
     };
 
     if (this.admin?.publish) {
@@ -1277,7 +1250,6 @@ class Pipeline {
     const delivery = buildDeliveryBundle({
       matchesPayload: cached,
       highlights: extras.highlights,
-      channels: extras.channels,
     });
     const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
     try {
@@ -1376,11 +1348,6 @@ class Pipeline {
     this._highlightRunOpts = { force: Boolean(force), slot: slot || null };
   }
 
-  _queueTips({ force = false, slot = null } = {}) {
-    this._pendingTips = true;
-    this._tipsRunOpts = { force: Boolean(force), slot: slot || null };
-  }
-
   /**
    * Dedicated highlight job (HIGHLIGHT_CRON):
    * 05:00 and 08:00 Asia/Yangon. The 08:00 run always scrapes so matches that
@@ -1415,10 +1382,10 @@ class Pipeline {
       logger.warn('Pipeline active — queue highlight job');
       return { ok: false, reason: 'pipeline_running', queued: true };
     }
-    if (this.tipsRunning) {
+    if (this.newsRunning) {
       this._queueHighlights({ force, slot });
-      logger.warn('Tips job active — queue highlight job');
-      return { ok: false, reason: 'tips_running', queued: true };
+      logger.warn('News job active — queue highlight job');
+      return { ok: false, reason: 'news_running', queued: true };
     }
 
     this.highlightRunning = true;
@@ -1671,7 +1638,7 @@ class Pipeline {
       await this._drainQueuedJobs().catch((err) => {
         logger.error('Queued job drain failed', { error: err.message });
       });
-      if (!this.running && !this.tipsRunning && !this.playbackRunning) {
+      if (!this.running && !this.playbackRunning) {
         try {
           await this.browser.close();
         } catch {
@@ -1807,6 +1774,13 @@ class Pipeline {
       logger.warn('Highlight playback monitor already running — skip overlapping run');
       return { ok: false, reason: 'already_running' };
     }
+    if (this.newsRunning) {
+      const idle = await this._waitForHighlightChromeSlot(180000);
+      if (!idle || this.newsRunning) {
+        logger.warn('News job active — skip highlight playback check');
+        return { ok: false, reason: 'news_running' };
+      }
+    }
 
     const plan = monitorPlanForHour(hour == null ? toYangonHour() : hour);
     this.playbackRunning = true;
@@ -1827,7 +1801,7 @@ class Pipeline {
           recoveryBlocked: async () => {
             if (this.running) return true;
             if (!this._highlightMonitorMemoryOk()) return true;
-            if (this.resultsRunning || this.tipsRunning || this.highlightRunning) {
+            if (this.resultsRunning || this.highlightRunning || this.newsRunning) {
               const idle = await this._waitForHighlightChromeSlot(180000);
               if (!idle) return true;
             }
@@ -1885,7 +1859,7 @@ class Pipeline {
           writeFeeds: (feeds, meta) => this._writeRecoveredHighlightFeeds(feeds, meta),
           closeBrowser: async () => {
             if (!usedBrowser) return;
-            if (this.running || this.highlightRunning || this.tipsRunning) return;
+            if (this.running || this.highlightRunning) return;
             try {
               await this.browser.close();
             } catch {
@@ -1931,7 +1905,7 @@ class Pipeline {
     } finally {
       this.playbackRunning = false;
       this._playbackSince = 0;
-      if (usedBrowser && !this.running && !this.highlightRunning && !this.tipsRunning) {
+      if (usedBrowser && !this.running && !this.highlightRunning) {
         try {
           await this.browser.close();
         } catch {
@@ -1946,7 +1920,7 @@ class Pipeline {
 
   async _waitForHighlightChromeSlot(maxMs = 180000) {
     const start = Date.now();
-    while (this.resultsRunning || this.tipsRunning || this.highlightRunning) {
+    while (this.resultsRunning || this.highlightRunning || this.newsRunning) {
       if (this.running) return false;
       if (Date.now() - start >= maxMs) return false;
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -1964,19 +1938,22 @@ class Pipeline {
     this._drainingQueued = true;
     try {
       for (;;) {
-        if (this.running || this.highlightRunning || this.tipsRunning || this.playbackRunning) {
+        if (
+          this.running ||
+          this.highlightRunning ||
+          this.playbackRunning ||
+          this.newsRunning
+        ) {
           return;
         }
 
         // Peak: never drain lower-priority scrapers (avoid Match resource steal / backlog).
         if (isFootballPeakWindow()) {
-          if (this._pendingHighlights || this._pendingTips) {
-            logger.info('Peak window — dropping queued Highlights/Tips');
+          if (this._pendingHighlights) {
+            logger.info('Peak window — dropping queued Highlights');
           }
           this._pendingHighlights = false;
           this._highlightRunOpts = null;
-          this._pendingTips = false;
-          this._tipsRunOpts = null;
         }
 
         // P0 Matches first — never permanently starved behind lower jobs.
@@ -1993,7 +1970,7 @@ class Pipeline {
           continue;
         }
 
-        // Highlights, then tips (only outside peak)
+        // Highlights (only outside peak)
         if (!isFootballPeakWindow()) {
           if (this._pendingHighlights) {
             const opts = this._highlightRunOpts || { force: false };
@@ -2003,14 +1980,22 @@ class Pipeline {
             await this.runHighlights(opts);
             continue;
           }
-          if (this._pendingTips) {
-            const opts = this._tipsRunOpts || { force: false };
-            this._pendingTips = false;
-            this._tipsRunOpts = null;
-            logger.info('Running queued tips job');
-            await this.runTips(opts);
-            continue;
+        }
+
+        if (this._pendingNews) {
+          const { DateTime } = require('luxon');
+          const { loadNewsConfig } = require('../news/config');
+          const { isPeakHour } = require('../news/resourceGuard');
+          const newsConfig = loadNewsConfig(this.env);
+          if (isPeakHour(DateTime.now(), newsConfig)) {
+            logger.info('News peak window — dropping queued news job');
+            this._pendingNews = false;
+            return;
           }
+          this._pendingNews = false;
+          logger.info('Running queued news job');
+          await this.runNews({ fromDrain: true });
+          continue;
         }
         return;
       }
@@ -2033,41 +2018,6 @@ class Pipeline {
         headers: c.headers || prev.headers || null,
         active: true,
       };
-    });
-  }
-
-  /**
-   * Drop tips whose fixture is no longer in matches.json.
-   * A failed tips scrape is left untouched. Match publish calls this so an
-   * expired fixture disappears from tips.json before the next tips run.
-   */
-  async _alignTipsWithMatches(matches) {
-    if (!Array.isArray(matches)) return;
-    const previous = this.cache.getDelivery('tips');
-    if (!previous) return;
-    const next = filterTipsToMatchFixtures(previous, matches, this.normalizer);
-    const signature = (payload) =>
-      ['today', 'tomorrow']
-        .map((day) =>
-          (payload[day]?.tips || [])
-            .map(
-              (tip) =>
-                `${tip.id || `${tip.homeTeam}|${tip.awayTeam}|${tip.date}`}|${tip.homeLogo || ''}|${tip.awayLogo || ''}`
-            )
-            .join(',')
-        )
-        .join(';');
-    if (signature(previous) === signature(next)) return;
-
-    this.cache.saveDeliveryBundle({ tips: next });
-    const github = await this.github.uploadJsonIfChanged(this.github.paths.tips, next, {
-      previousLocal: previous,
-      feedKey: 'tips',
-      allowEmpty: true,
-    });
-    logger.info('Tips realigned to matches.json', {
-      kept: next.count,
-      github: github.reason || (github.uploaded ? 'changed' : 'skipped'),
     });
   }
 
@@ -2102,276 +2052,9 @@ class Pipeline {
   }
 
   /**
-   * Dedicated PredictZ tips job (today + tomorrow).
-   * 07:00 Asia/Yangon, and 11:00 when that scrape stored no new tips.
-   * Axios first, Puppeteer if blocked. Never overwrite with empty on failure.
-   * Published tips are limited to fixtures present in matches.json.
-   */
-  async runTips({ force = false, slot = null } = {}) {
-    this._clearStuckJobLocks();
-    if (slot === 'retry' && morningFeedIsFresh('tips')) {
-      this._pendingTips = false;
-      this._tipsRunOpts = null;
-      logger.info('Tips already have new data today — skip 11:00 run');
-      return { ok: true, reason: 'already_fresh' };
-    }
-    if (!mayRunLowPriorityHeavyJob(null, { force })) {
-      this._pendingTips = false;
-      this._tipsRunOpts = null;
-      logger.info('Peak football window — skip Tips (no backlog)');
-      return { ok: false, reason: 'peak_window' };
-    }
-    if (this.tipsRunning) {
-      logger.warn('Tips job already running — skip overlapping run');
-      return { ok: false, reason: 'already_running' };
-    }
-    if (this.running) {
-      this._queueTips({ force, slot });
-      logger.warn('Pipeline active — queue tips job');
-      return { ok: false, reason: 'pipeline_running', queued: true };
-    }
-    if (this.highlightRunning) {
-      this._queueTips({ force, slot });
-      logger.warn('Highlight job active — queue tips job');
-      return { ok: false, reason: 'highlight_running', queued: true };
-    }
-    this.tipsRunning = true;
-    this._tipsSince = Date.now();
-    const startedAt = Date.now();
-    logEvent(events.SCRAPER_START, 'PredictZ tips scraper started', {
-      force,
-      slot,
-      timezone: 'Asia/Yangon',
-    });
-
-    let trackMorning = false;
-    let morningFresh = false;
-    try {
-      const config = await this.configLoader.load(true);
-      this.normalizer.reload({
-        leagues: config.leagues?.allowedLeagues || config.leagues?.leagues || [],
-        teams: config.teams?.teams || [],
-      });
-      if (!this._isSourceEnabled(config.sources, 'tips')) {
-        logger.info('Tips source disabled — skip');
-        return { ok: true, reason: 'disabled' };
-      }
-
-      const cfg = this.configLoader.getSourceConfig(config.sources, 'tips') || {
-        name: 'tips',
-        domains: ['https://www.predictz.com/'],
-      };
-
-      const previousDelivery = this.cache.getDelivery('tips');
-      trackMorning = true;
-
-      let scraped = null;
-      try {
-        const source = new TipsSource({ config: cfg, browserManager: this.browser });
-        const collectMs = Number(process.env.TIPS_TIMEOUT_MS || 180000);
-        scraped = await Promise.race([
-          source.collect(),
-          new Promise((_, reject) => {
-            setTimeout(
-              () => reject(new Error(`Tips collect timeout after ${collectMs}ms`)),
-              collectMs
-            );
-          }),
-        ]);
-      } catch (err) {
-        logEvent(events.SCRAPER_ERROR, 'Tips scrape failed — keep previous data', {
-          error: err.message,
-        });
-        if (this.admin?.sources) this.admin.sources.recordError('tips', err.message);
-        this.lastTipsRun = {
-          ok: false,
-          reason: 'scrape_failed',
-          error: err.message,
-          at: new Date().toISOString(),
-        };
-        return {
-          ok: false,
-          reason: 'scrape_failed',
-          kept: previousDelivery,
-          error: err.message,
-        };
-      }
-
-      const formatted = formatTipsDelivery(scraped);
-      const expectedToday = todayYangon().toFormat('yyyy-MM-dd');
-      const expectedTomorrow = todayYangon().plus({ days: 1 }).toFormat('yyyy-MM-dd');
-      const today = resolveTipsDay({
-        scraped: formatted.today,
-        previousSame: previousDelivery?.today,
-        previousOther: previousDelivery?.tomorrow,
-        expectedDate: expectedToday,
-        day: 'today',
-      });
-      const tomorrow = resolveTipsDay({
-        scraped: formatted.tomorrow,
-        previousSame: previousDelivery?.tomorrow,
-        expectedDate: expectedTomorrow,
-        day: 'tomorrow',
-      });
-      const tomorrowHasTips = (tomorrow?.tips?.length || 0) > 0;
-      if (!today && !tomorrowHasTips) {
-        logger.warn('Tips pages were not the predictions tables — keep previous tips.json', {
-          todayLabel: formatted.today?.label || null,
-          tomorrowLabel: formatted.tomorrow?.label || null,
-        });
-        logEvent(events.GITHUB_SKIPPED, 'Tips pages unavailable. GitHub upload skipped.', {
-          feed: 'tips',
-          label: formatted.today?.label || null,
-        });
-        this.lastTipsRun = {
-          ok: false,
-          reason: 'today_page_unavailable',
-          today: 0,
-          tomorrow: 0,
-          at: new Date().toISOString(),
-        };
-        morningFresh = false;
-        return {
-          ok: false,
-          reason: 'today_page_unavailable',
-          kept: previousDelivery,
-        };
-      }
-      const todayBlock = today || {
-        day: 'today',
-        date: expectedToday,
-        label: null,
-        pageUrl: formatted.today?.pageUrl || null,
-        count: 0,
-        tips: [],
-      };
-      const tomorrowBlock = tomorrow || {
-        day: 'tomorrow',
-        date: expectedTomorrow,
-        label: null,
-        pageUrl: formatted.tomorrow?.pageUrl || null,
-        count: 0,
-        tips: [],
-      };
-      const scrapedDelivery = {
-        ...formatted,
-        today: todayBlock,
-        tomorrow: tomorrowBlock,
-        count: (todayBlock.tips?.length || 0) + (tomorrowBlock.tips?.length || 0),
-      };
-      if (!scrapedDelivery.count && previousDelivery?.count) {
-        logger.warn('Tips scrape returned empty — keep previous tips.json');
-        logEvent(events.GITHUB_SKIPPED, 'No tips changes detected. GitHub upload skipped.', {
-          feed: 'tips',
-        });
-        morningFresh = false;
-        return { ok: true, reason: 'empty_keep_previous', kept: previousDelivery };
-      }
-
-      const matchesPayload = this.cache.getDelivery('matches');
-      if (!matchesPayload || !Array.isArray(matchesPayload.matches)) {
-        logger.warn('matches.json unavailable — skip tips publish');
-        this.lastTipsRun = {
-          ok: false,
-          reason: 'matches_unavailable',
-          at: new Date().toISOString(),
-        };
-        morningFresh = false;
-        return { ok: false, reason: 'matches_unavailable', kept: previousDelivery };
-      }
-
-      const nextDelivery = filterTipsToMatchFixtures(
-        scrapedDelivery,
-        matchesPayload.matches,
-        this.normalizer
-      );
-      logger.info('Tips limited to matches.json fixtures', {
-        scraped: scrapedDelivery.count,
-        kept: nextDelivery.count,
-      });
-
-      if (!nextDelivery.count && !previousDelivery?.count) {
-        logger.warn('Tips scrape returned empty and no previous data — skip upload');
-        return { ok: false, reason: 'empty', uploaded: false };
-      }
-
-      const bundle = this.cache.getDeliveryBundle();
-      bundle.tips = nextDelivery;
-      this.cache.saveDeliveryBundle(bundle);
-
-      let github = { uploaded: false, reason: 'skipped' };
-      try {
-        github = await this.github.uploadJsonIfChanged(this.github.paths.tips, nextDelivery, {
-          previousLocal: previousDelivery,
-          feedKey: 'tips',
-          allowEmpty: scrapedDelivery.count > 0 && nextDelivery.count === 0,
-        });
-        if (!github.uploaded) {
-          logEvent(
-            events.GITHUB_SKIPPED,
-            github.reason === 'unchanged'
-              ? 'No tips changes detected. GitHub upload skipped.'
-              : `Tips GitHub skipped (${github.reason})`
-          );
-        }
-      } catch (err) {
-        logEvent(events.SCRAPER_ERROR, 'Tips GitHub upload failed', { error: err.message });
-        github = { uploaded: false, reason: 'github_error', error: err.message };
-      }
-      await getGithubMonitor().inspectResult(github).catch(() => {});
-
-      if (this.admin?.sources) {
-        this.admin.sources.recordSuccess('tips', nextDelivery.count);
-      }
-
-      this.lastTipsRun = {
-        ok: true,
-        uploaded: Boolean(github.uploaded),
-        today: nextDelivery.today.count,
-        tomorrow: nextDelivery.tomorrow.count,
-        count: nextDelivery.count,
-        durationMs: Date.now() - startedAt,
-        at: new Date().toISOString(),
-      };
-
-      logEvent(events.SCRAPER_SUCCESS, 'Tips job completed', this.lastTipsRun);
-      morningFresh = tipsHaveNewData(previousDelivery, nextDelivery);
-      return {
-        ok: true,
-        uploaded: Boolean(github.uploaded),
-        delivery: nextDelivery,
-        github,
-      };
-    } catch (err) {
-      logEvent(events.SCRAPER_ERROR, 'Tips job fatal error', { error: err.message });
-      this.lastTipsRun = {
-        ok: false,
-        reason: err.message,
-        at: new Date().toISOString(),
-      };
-      morningFresh = false;
-      return { ok: false, reason: err.message };
-    } finally {
-      if (trackMorning) markMorningFeed('tips', { fresh: morningFresh });
-      this.tipsRunning = false;
-      this._tipsSince = 0;
-      await this._drainQueuedJobs().catch((err) => {
-        logger.error('Queued job drain failed', { error: err.message });
-      });
-      if (!this.running && !this.highlightRunning) {
-        try {
-          await this.browser.close();
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }
-
-  /**
    * Football results from the live Socolive /kqbd/ page.
    * 06:00 Asia/Yangon, and 10:00 when that scrape stored no new results.
-   * Defers while a match, highlight, or tips job is in progress.
+   * Defers while a match, highlight, or news job is in progress.
    */
   async runResults({ slot = null } = {}) {
     if (slot === 'retry' && morningFeedIsFresh('results')) {
@@ -2380,6 +2063,18 @@ class Pipeline {
     }
     if (this.resultsRunning) {
       return { ok: false, reason: 'already_running' };
+    }
+    this._clearStuckJobLocks();
+    if (this.newsRunning) {
+      logger.info('News job active — wait before results');
+      const waitStarted = Date.now();
+      while (this.newsRunning && Date.now() - waitStarted < 180000) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      if (this.newsRunning) {
+        logger.warn('News job still active — defer results');
+        return { ok: false, reason: 'deferred', deferred: true };
+      }
     }
     const { createResultsPipeline } = require('./results/resultsPipeline');
     if (!this._resultsPipeline) {
@@ -2406,7 +2101,7 @@ class Pipeline {
           Boolean(
             this.running ||
               this.highlightRunning ||
-              this.tipsRunning
+              this.newsRunning
           ),
       });
       this.lastResultsRun = {
@@ -2427,6 +2122,100 @@ class Pipeline {
     } finally {
       this.resultsRunning = false;
       this._resultsSince = 0;
+      await this._drainQueuedJobs().catch((err) => {
+        logger.error('Queued job drain failed', { error: err.message });
+      });
+    }
+  }
+
+  _newsEnabled() {
+    return String(this.env.NEWS_ENABLED || 'true').trim().toLowerCase() !== 'false';
+  }
+
+  _queueNews() {
+    this._pendingNews = true;
+  }
+
+  /**
+   * Football news collection, same process as Results/Highlights.
+   * Cron default 06:40, 09:40, 12:40, 15:40 Asia/Yangon.
+   * Uses RAM only while a tick is running. Does not keep a second PM2 process.
+   */
+  async runNews({ fromDrain = false } = {}) {
+    this._clearStuckJobLocks();
+    if (!this._newsEnabled()) {
+      this._pendingNews = false;
+      logger.info('News job disabled (NEWS_ENABLED=false)');
+      return { ok: false, reason: 'disabled' };
+    }
+    if (this.newsRunning) {
+      logger.warn('News job already running — skip overlapping run');
+      return { ok: false, reason: 'already_running' };
+    }
+    if (
+      this.running ||
+      this.highlightRunning ||
+      this.resultsRunning ||
+      this.playbackRunning ||
+      (!fromDrain && this._drainingQueued)
+    ) {
+      this._queueNews();
+      logger.warn('Live job active — queue news job', {
+        running: this.running,
+        highlightRunning: this.highlightRunning,
+        resultsRunning: this.resultsRunning,
+        playbackRunning: this.playbackRunning,
+        drainingQueued: this._drainingQueued,
+      });
+      return { ok: false, reason: 'live_busy', queued: true };
+    }
+
+    this.newsRunning = true;
+    this._newsSince = Date.now();
+    const startedAt = Date.now();
+    logger.info('News job started', { timezone: 'Asia/Yangon' });
+
+    try {
+      const { loadNewsConfig } = require('../news/config');
+      const { runNewsTick } = require('../news/newsAgent');
+      const { buildLiveHealthSnapshot } = require('./liveHealthSnapshot');
+      const config = loadNewsConfig(this.env);
+      const result = await runNewsTick({
+        config,
+        ignoreNewsRunning: true,
+        getHealth: async () => {
+          const snapshot = buildLiveHealthSnapshot(this);
+          // Drain stays marked busy until this tick returns. The tick is that
+          // drained job, so it must not treat the drain flag as Live activity.
+          if (snapshot.drainingQueued === true) snapshot.drainingQueued = false;
+          return snapshot;
+        },
+      });
+      this.lastNewsRun = {
+        ok: Boolean(result?.ok),
+        paused: Boolean(result?.paused),
+        reason: result?.reason || result?.error || null,
+        processed: result?.processed ?? 0,
+        at: new Date().toISOString(),
+        durationMs: Date.now() - startedAt,
+      };
+      logger.info('News job finished', this.lastNewsRun);
+      return result;
+    } catch (err) {
+      logger.error('News job failed', { error: err.message });
+      this.lastNewsRun = {
+        ok: false,
+        reason: err.message,
+        at: new Date().toISOString(),
+        durationMs: Date.now() - startedAt,
+      };
+      return { ok: false, reason: err.message };
+    } finally {
+      this.newsRunning = false;
+      this._newsSince = 0;
+      await this._drainQueuedJobs().catch((err) => {
+        logger.error('Queued job drain failed', { error: err.message });
+      });
     }
   }
 }

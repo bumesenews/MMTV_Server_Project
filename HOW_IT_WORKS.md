@@ -25,7 +25,6 @@ Working store = local `data/`. Flutter can read this server (`/flutter/*.json`) 
 | **Matches** (SecondLive) | `data/delivery/matches.json` | `/flutter/matches.json` | Scraper (+ admin overrides / manual) |
 | **Highlight 1** | `data/delivery/highlight1.json` | `/flutter/highlight1.json` (also `/flutter/highlight.json`) | Highlight job (Hoofoot) |
 | **Highlight 2** | `data/delivery/highlight2.json` | `/flutter/highlight2.json` | Highlight job (Socolive) |
-| **Tips** | `data/delivery/tips.json` | `/flutter/tips.json` | Tips job (PredictZ) |
 | **App version** | admin store | `/flutter/app-version.json` | Admin |
 
 `mainlive.json` uses the **same match JSON shape** as `matches.json`, but the scraper **never** overwrites it. Admin MainLive is the only writer.
@@ -34,13 +33,13 @@ Also useful:
 
 | Path | Role |
 |------|------|
-| `data/current.json` | Combined local cache (matches + last highlight/TV snapshot) |
+| `data/current.json` | Combined local cache (matches + last highlight snapshot) |
 | `GET /api/health` | Liveness + last job flags |
 | `GET /` | Index of feeds/endpoints |
 | `/admin` | Admin UI (`public/admin/`) |
 | `/api/admin/*` | Admin JWT API |
 
-Default GitHub delivery repo paths: `matches.json`, `mainlive.json`, `highlight.json` / `highlight1.json`, `highlight2.json`, `myanmartv.json`, `tips.json`.
+Default GitHub delivery repo paths: `matches.json`, `mainlive.json`, `highlight.json` / `highlight1.json`, `highlight2.json`, `results.json`.
 
 ---
 
@@ -64,7 +63,7 @@ Stream extract (saved Match URL only)
    · AVAILABLE only after validation.ok === true
         │
         ▼
-matchesSync (expire kickoff+2h, merge streams, preserve Match URL state)
+matchesSync (expire kickoff+3h, merge streams, preserve Match URL state)
         │
         ▼
 Match status (kickoff clock):  Scheduled → PREPARING_STREAM → LIVE → END
@@ -75,8 +74,6 @@ Stream status (search):        PREPARING_STREAM / SEARCHING / AVAILABLE / FAILED
 
 Dedicated jobs (own crons, mutually exclusive with pipeline on 1GB):
   · Highlights → highlight1.json + highlight2.json
-  · Tips       → tips.json (PredictZ today + tomorrow)
-  · MyanmarTV  → myanmartv.json (tokens ~10 min; cron every 8 min)
   · Domain check → Telegram only (never auto-edits sources.json)
 ```
 
@@ -109,9 +106,7 @@ Example for kickoff **20:00 Yangon**:
 6. Start cron `Scheduler`
 7. Staggered boot jobs (**1GB-safe**):
    - **+10s** → `pipeline.run({ forceStreamCheck: false })`
-   - **+15s** → `runHighlights({ force: false })`
-   - **+15s** → `runMyanmarTv({ force: false })`
-   - **+15s** → `runTips({ force: false })`
+   - then Highlights, Results, and News, one job at a time
 8. On SIGINT/SIGTERM → stop scheduler/monitoring, close HTTP + Puppeteer
 
 `forceStreamCheck: false` on boot avoids OOM from deep-scraping every fixture at startup.
@@ -129,11 +124,11 @@ All crons use timezone **`Asia/Yangon`**. Module: `src/services/scheduler.js`.
 | Main pipeline | `PIPELINE_CRON` | `*/5 * * * *` | `matches.json` (fixtures + Match URL + extract + status + publish) |
 | Highlights | `HIGHLIGHT_CRON` | `0 5,8 * * *` | `highlight1.json` + `highlight2.json` (both hours run; 08:00 picks up 02:30 kickoffs) |
 | Highlight playback | `HIGHLIGHT_PLAYBACK_CRON` | `0 6,12,16 * * *` | 06:00/16:00 verify and recover failed URLs; 12:00 also discovers new highlights |
-| MyanmarTV | `MYANMARTV_CRON` | `*/8 * * * *` | `myanmartv.json` |
-| Tips | `TIPS_CRON` | `0 7,11 * * *` | `tips.json` (07:00, and 11:00 only if 07:00 stored nothing new) |
+| Results | `RESULTS_CRON` | `0 6,10 * * *` | `results.json` |
+| News | `NEWS_CRON` | `40 6,9,12,15 * * *` | news feed inside this process |
 | Domain check | `DOMAIN_CHECK_CRON` | `0 * * * *` | Telegram; auto-updates `sources.json` after a confirmed same-site move |
 
-Each pipeline tick also calls `expireStaleMatches()` (remove matches past kickoff+2h) before scrape.
+Each pipeline tick also calls `expireStaleMatches()` (remove matches past kickoff+3h) before scrape.
 
 ### Code fallbacks if env vars are unset
 
@@ -141,29 +136,26 @@ Each pipeline tick also calls `expireStaleMatches()` (remove matches past kickof
 |-----|----------|
 | Pipeline | every **1** minute |
 | Highlights | every **3** hours |
-| MyanmarTV | every **8** minutes |
-| Tips | `7 8,20 * * *` |
 | Domain check | every **1** hour |
 
 **Cadence note:** stream extract slots are 5 minutes apart (`STREAM_SEARCH_INTERVAL_MINUTES=5`). Keep `PIPELINE_CRON` at `*/5` (or tighter) so kickoff / +5 / +10 are not missed. `*/15` will miss slots.
 
 ### Mutual exclusion (1GB RAM)
 
-Pipeline ↔ highlights ↔ MyanmarTV ↔ tips **never run Chromium-heavy work at the same time**.
+Pipeline ↔ highlights ↔ results ↔ news **never run Chromium-heavy work at the same time**.
 
 | If busy | What happens |
 |---------|----------------|
-| Tips / MyanmarTV tick while pipeline running | **Queued** (`_pendingTips` / `_pendingMyanmarTv`) → drained when free |
-| Highlights tick while pipeline / tips / TV running | **Queued** (`_pendingHighlights`) → drained when free |
-| Pipeline tick while highlight/tips/TV running | **Skipped** this tick |
+| Highlights tick while pipeline running | **Queued** (`_pendingHighlights`) → drained when free |
+| Pipeline tick while highlight running | **Skipped** this tick |
 
 ### Stuck locks
 
-Flags `running`, `highlightRunning`, `channelsRunning`, `tipsRunning` can stick after OOM/crash/hang and starve other feeds.
+Flags `running`, `highlightRunning`, `resultsRunning`, and `newsRunning` can stick after OOM/crash/hang and starve other feeds.
 
 - Cleared by `_clearStuckJobLocks()` when older than `PIPELINE_MAX_RUN_MS` (default **20 minutes**)
 - Orphan locks with no start timestamp are cleared immediately
-- Collect timeouts: tips ~180s (`TIPS_TIMEOUT_MS`), MyanmarTV ~120s (`MYANMARTV_TIMEOUT_MS`), highlight1 ~90s, highlight2 ~180s
+- Collect timeouts: highlight1 ~90s, highlight2 ~180s
 
 ---
 
@@ -207,7 +199,7 @@ Flags `running`, `highlightRunning`, `channelsRunning`, `tipsRunning` can stick 
 | `MATCH_TIME_TOLERANCE_MIN` | `10` | \|FotMob − URL kickoff\| (Yangon) |
 | `MAX_STREAM_RETRIES` | `1` | Per-request HTTP/Puppeteer retry — **not** search attempts |
 | `PIPELINE_MAX_RUN_MS` | `1200000` (20 min) | Stuck job lock clear threshold |
-| `MATCH_EXPIRE_AFTER_SEC` | `7200` | Expire matches at kickoff+2h |
+| `MATCH_EXPIRE_AFTER_SEC` | `10800` | Expire matches at kickoff+3h |
 
 Do not alias `MAX_STREAM_RETRIES` to `STREAM_MAX_ATTEMPTS`.
 
@@ -227,8 +219,7 @@ From `config/sources.json` (domains change often — always check the file):
 | `socolive` | streaming | 300 | `https://socoliveza.tv` | custom parser + playback Referer; fixture fallback only when FotMob and ESPN list none |
 | `highlight1` | highlights | — | `https://hoofoot.com/` | → `highlight1.json` |
 | `highlight2` | highlights | — | `https://socoliveza.tv/` | → `highlight2.json` |
-| `myanmartv` | channels | — | `https://www.myanmartvchannels.com/` | own cron |
-| `tips` | tips | — | `https://www.predictz.com/` | own cron |
+| `results` | results | — | `https://socolivezcq.tv/kqbd/` | own cron |
 
 Each streaming source has `playbackHeaders` (User-Agent + Referer, Origin/Cookie if required). Those headers are used for **validation and Flutter playback**, not for HTML list-page scraping.
 
@@ -272,14 +263,14 @@ ConfigLoader.load(true)
 
 On fixture failure: **keep previous** data. Never empty-overwrite a previously populated GitHub feed (`refuse_empty`), except intentional expiry cleanup or admin MainLive clear.
 
-The main tick does **not** re-scrape highlights / tips / Myanmar TV; it reuses the last delivery stores for the combined cache.
+The main tick does **not** re-scrape highlights; it reuses the last delivery stores for the combined cache.
 
 **Fixtures-only refresh** (some helper scripts) updates match rows **without** running StreamEngine discovery — that leaves `matchUrl` / `sourcePages` empty even when sites already list the games. Use a full **Run Scraper** / `pipeline.run` for Match URLs.
 
 Manual triggers:
 
-- CLI: `npm run scrape` (`src/cli/runPipeline.js`) — flags `--force`, `--highlights`, `--results`, `--tips`
-- Admin: `POST /api/admin/pipeline/run`, `/highlights`, `/channels`, `/tips`
+- CLI: `npm run scrape` (`src/cli/runPipeline.js`) — flags `--force`, `--highlights`, `--results`
+- Admin: `POST /api/admin/pipeline/run`, `/highlights`, `/results`
 - Empty local matches → `restoreMatchesFromGithub` (auto in pipeline + admin endpoint)
 
 ---
@@ -397,20 +388,6 @@ Helper script to verify sites vs today’s fixtures: `node scripts/checkTodayMat
 - Empty / failed scrape → keep previous; GitHub `refuse_empty`
 - Playback monitor (`Pipeline.monitorHighlightPlayback`): 06:00, 12:00, and 16:00 Asia/Yangon. Each stored `m3u8` or `mp4` is probed. 06:00 and 16:00 visit a source page only when a stream is unavailable, then replace the URL only after the replacement playlist validates. 12:00 does the same check, then scrapes the highlight sites for new matches. Failed recovery keeps the existing row. Timeouts, HTTP 401/403, and 5xx keep the row. Flutter Highlight 1 stays `highlight.json`. `HIGHLIGHT_PLAYBACK_ENABLED=false` turns the cron off. Manual run: `npm run scrape -- --highlight-playback`
 
-### Tips — `Pipeline.runTips`
-
-- Cron: **07:00** Yangon, and **11:00** when that scrape stored no new tips
-- PredictZ today + tomorrow → `tips.json`
-- Axios first, Puppeteer if blocked
-- Queued if pipeline / highlights / TV busy
-
-### MyanmarTV — `Pipeline.runMyanmarTv`
-
-- Cron: every **8** minutes (stream tokens last ~10 minutes)
-- Writes channel array to `myanmartv.json`
-- Empty scrape → keep previous streams when possible
-- Queued if other heavy jobs busy
-
 ### Domain check
 
 - Telegram alert if enabled streaming domains are down or changed
@@ -426,7 +403,7 @@ Helper script to verify sites vs today’s fixtures: `node scripts/checkTodayMat
 | Module | Role |
 |--------|------|
 | `src/admin/services/publishService.js` | Overrides, league filter, logos → sync → local delivery → GitHub |
-| `src/services/matchesSyncService.js` | Expire kickoff+2h, merge streams, preserve Match URL / admin flags |
+| `src/services/matchesSyncService.js` | Expire kickoff+3h, merge streams, preserve Match URL / admin flags |
 | `src/services/githubService.js` | Change-only PUT; strip volatile timestamps for compare |
 
 **`refuse_empty`:** if payload is empty **and** previous local/remote was populated → skip upload (`reason: 'refuse_empty'`), unless `allowEmpty` (admin clear). Scraper publish **omits** `mainlive` (admin-owned).
@@ -449,8 +426,8 @@ Immediate save on first validated stream still goes through sync + refuse rules.
 | Matches | View scraped matches, pin, status lock, stream edits, Match URL, restore-from-github |
 | Leagues / teams | Catalog + sync helpers |
 | Sources | Enable/disable scrapers; edit config |
-| Feeds | Publish highlight1/2, tips, myanmartv |
-| Pipeline | Manual run matches / highlights / channels / tips |
+| Feeds | Publish highlight1/2, results |
+| Pipeline | Manual run matches / highlights / results |
 | Notifications | FCM templates / send / history |
 | Logs / users | Action log; user create for super_admin |
 
@@ -464,8 +441,7 @@ Immediate save on first validated stream still goes through sync + refuse rules.
 | `/flutter/matches.json` | `matches` (fallback `current.json`) |
 | `/flutter/highlight.json` / `highlight1.json` | `highlight1` |
 | `/flutter/highlight2.json` | `highlight2` |
-| `/flutter/myanmartv.json` / `channels.json` | `myanmartv` |
-| `/flutter/tips.json` | `tips` |
+| `/flutter/results.json` | `results` |
 | `/flutter/app-version.json` | app-version store |
 
 `ENABLE_PUBLIC_JSON=true` → unauthenticated GET; else require `x-api-key` / `apiKey`.
@@ -530,22 +506,6 @@ MainLive sets `meta.feed = "mainlive"` and `meta.source = "admin"`.
 }
 ```
 
-### `myanmartv.json`
-
-Plain array of channels (`title`, `streamUrl`, `headers`, …). Tokens expire ~10 minutes — refresh often.
-
-### `tips.json`
-
-```json
-{
-  "generatedAt": "...",
-  "timezone": "Asia/Yangon",
-  "today": { "count": 100, "tips": [] },
-  "tomorrow": { "count": 80, "tips": [] },
-  "count": 180
-}
-```
-
 ---
 
 ## 14. Key directories / files
@@ -575,13 +535,13 @@ AWS_Server/
 │   ├── streamExtractPolicy.js   # AVAILABLE/SEARCHING/FAILED
 │   ├── streamUrlHelper.js       # parse + score + MATCH_URL_STATUS
 │   └── jobQueue.js
-├── src/sources/                 # fotmob, espn, generic, xoilac, socolive, highlight, tips, TV
+├── src/sources/                 # fotmob, espn, generic, xoilac, socolive, highlight
 ├── src/admin/                   # routes + publish / mainLive / feeds
 ├── src/browser/puppeteerManager.js
 ├── src/monitor/                 # telegram, domain, github, system, pm2
 ├── config/{sources,leagues,teams}.json
 ├── data/                        # current.json, previous.json
-│   └── delivery/                # matches, mainlive, highlight*, myanmartv, tips
+│   └── delivery/                # matches, mainlive, highlight*, results
 ├── public/admin/
 ├── scripts/
 │   ├── checkTodayMatchUrls.js   # manual site vs fixture Match URL check
@@ -605,7 +565,7 @@ Typical alerts: scraper crash, source scrape exception, website timeout, all-sou
 | Topic | Detail |
 |-------|--------|
 | **`USE_LOCAL_CONFIG=true`** | Deployed `config/sources.json` wins over GitHub |
-| **Stuck locks** | Clear after ~20 min so tips/highlights/TV are not starved |
+| **Stuck locks** | Clear after ~20 min so highlights and other jobs are not starved |
 | **Pending drain** | Dedicated jobs queue behind pipeline, then run |
 | **Low memory** | `LOW_MEMORY_MODE`, heap ~256MB, `SCRAPER_CONCURRENCY=2`, `PUPPETEER_MAX_PAGES=2`, Chrome system binary (avoid snap Chromium under PM2), `max_memory_restart` ~350M |
 | **Full scrape vs fixtures-only** | Only full `pipeline.run` / Run Scraper fills Match URLs |
@@ -620,7 +580,6 @@ npm start
 npm run pm2:start
 npm run scrape
 npm run scrape -- --highlights
-npm run scrape -- --tips
 npm run scrape -- --results
 node scripts/checkTodayMatchUrls.js
 node scripts/testMatchUrlMatching.js
@@ -634,7 +593,7 @@ node scripts/testMatchUrlMatching.js
 |---------|----------------|
 | Matches exist but `matchUrl` null, `attempts: 0`, empty `matchUrlSearch` | Discovery never ran (fixtures-only refresh, stuck lock, outside −60…+2h) |
 | Sites have `/truc-tiep/...` but feed empty | Same — run full scraper on EC2 |
-| Highlights / tips / TV stale | Stuck `tipsRunning` / mutual exclusion / cron not firing — check `/api/health`, restart PM2 after deploy |
+| Highlights stale | Stuck job lock / mutual exclusion / cron not firing — check `/api/health`, restart PM2 after deploy |
 | GitHub `refuse_empty` | Local delivery empty; sync would wipe remote — restore or fix scrape first |
 | Wrong / missing Match URL for one team | Scoring reject, name alias gap in `teams.json`, or listing not on Today page yet |
 | m3u8 `FAILED` with valid Match URL | Extract slots missed, headers wrong, or stream not live until closer to kickoff |

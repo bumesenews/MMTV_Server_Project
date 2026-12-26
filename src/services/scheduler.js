@@ -18,23 +18,24 @@ const { isBrowserProtocolError } = require('../utils/streamExtractPolicy');
  * Job schedule (Asia/Yangon) — 1GB RAM safe:
  *
  * Matches (PIPELINE_CRON, default every 5 minutes)
- * └── expire kickoff+2h → Match URL (−60/−45/−30) → m3u8 (−30…+10) → publish
+ * └── expire kickoff+3h → Match URL (−60/−45/−30) → m3u8 (−30…+10) → publish
  *
  * Peak football window 17:00–03:00 Yangon:
- * └── Matches only among Highlights and Tips. Those jobs are skipped (no backlog).
- * Results still runs and waits if a match, highlight, or tips job is in progress.
+ * └── Matches only among Highlights. That job is skipped (no backlog).
+ * Results still runs and waits if a match or highlight job is in progress.
  *
  * Morning scrapes, Asia/Yangon:
  * └── Highlights 05:00 and 08:00 (08:00 always runs for late 02:30 kickoffs)
- * └── Highlight playback monitor 06:00, 12:00, and 16:00 (12:00 also discovers new highlights)
+ * └── Highlight playback monitor 07:40, 13:10, and 16:00 (13:10 also discovers new highlights)
  * └── Results 06:00, again 10:00 when the 06:00 scrape stored no new data
- * └── Tips 07:00, again 11:00 when the 07:00 scrape stored no new data
- * Results defers while Matches, Highlights, or Tips are actually running.
+ * └── News 06:40, 09:40, 12:40, and 15:40 inside this process
+ * Results defers while Matches or Highlights are actually running.
+ * News waits for those jobs, and for Results, then uses RAM only during the tick.
  *
  * Domain check (DOMAIN_CHECK_CRON, default every hour) — lightweight, not a heavy scrape.
  *
  * At most ONE heavy scraper at a time (pipeline locks). Priority on contention:
- * Matches → Highlights → Tips → Results.
+ * Matches → Highlights → Results → News.
  */
 class Scheduler {
   constructor(pipeline, env = process.env) {
@@ -43,8 +44,9 @@ class Scheduler {
     this.task = null;
     this.highlightTask = null;
     this.highlightPlaybackTask = null;
-    this.channelsTask = null;
-    this.tipsTask = null;
+    this.highlightPlaybackTasks = [];
+    this.resultsTask = null;
+    this.newsTask = null;
     this.domainTask = null;
     this.tickMinutes = 1;
     // Prefer monitor bootstrapped in startMonitoring (shared state file)
@@ -58,7 +60,7 @@ class Scheduler {
     const highlightExpression =
       this.env.HIGHLIGHT_CRON || DEFAULT_CRONS.HIGHLIGHT_CRON;
     const resultsExpression = this.env.RESULTS_CRON || DEFAULT_CRONS.RESULTS_CRON;
-    const tipsExpression = this.env.TIPS_CRON || DEFAULT_CRONS.TIPS_CRON;
+    const newsExpression = this.env.NEWS_CRON || DEFAULT_CRONS.NEWS_CRON;
     const domainExpression = this.env.DOMAIN_CHECK_CRON || '0 * * * *';
     const playbackExpression =
       this.env.HIGHLIGHT_PLAYBACK_CRON || DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON;
@@ -143,7 +145,7 @@ class Scheduler {
         expression: resultsExpression,
       });
     } else {
-      this.channelsTask = cron.schedule(
+      this.resultsTask = cron.schedule(
         resultsExpression,
         async () => {
           const at = nowYangon();
@@ -171,37 +173,24 @@ class Scheduler {
       );
     }
 
-    if (!cron.validate(tipsExpression)) {
-      logger.error('Invalid TIPS_CRON expression', {
-        expression: tipsExpression,
+    if (String(this.env.NEWS_ENABLED || 'true').trim().toLowerCase() === 'false') {
+      logger.info('News scheduler disabled (NEWS_ENABLED=false)');
+    } else if (!cron.validate(newsExpression)) {
+      logger.error('Invalid NEWS_CRON expression', {
+        expression: newsExpression,
       });
     } else {
-      this.tipsTask = cron.schedule(
-        tipsExpression,
+      this.newsTask = cron.schedule(
+        newsExpression,
         async () => {
-          const at = nowYangon();
-          logger.info('Tips scheduler tick', {
-            at: at.toISO(),
-            expression: tipsExpression,
-            peak: isFootballPeakWindow(at),
+          logger.info('News scheduler tick', {
+            at: nowYangon().toISO(),
+            expression: newsExpression,
           });
-          if (!mayRunLowPriorityHeavyJob(at)) {
-            logger.info(
-              'Peak football window (17:00–03:00 Yangon) — skip Tips'
-            );
-            return;
-          }
-          if (!shouldRunMorningSlot('tips', at)) {
-            logger.info('Tips already have new data today — skip 11:00 run');
-            return;
-          }
           try {
-            await this.pipeline.runTips({
-              force: false,
-              slot: morningSlotName('tips', at),
-            });
+            await this.pipeline.runNews();
           } catch (err) {
-            logger.error('Scheduled tips job failed', { error: err.message });
+            logger.error('Scheduled news job failed', { error: err.message });
           }
         },
         { timezone: 'Asia/Yangon' }
@@ -210,41 +199,52 @@ class Scheduler {
 
     if (this.env.HIGHLIGHT_PLAYBACK_ENABLED === 'false') {
       logger.info('Highlight playback check disabled (HIGHLIGHT_PLAYBACK_ENABLED=false)');
-    } else if (!cron.validate(playbackExpression)) {
-      logger.error('Invalid HIGHLIGHT_PLAYBACK_CRON expression', {
-        expression: playbackExpression,
-      });
     } else {
-      this.highlightPlaybackTask = cron.schedule(
-        playbackExpression,
-        async () => {
-          const at = nowYangon();
-          const plan = monitorPlanForHour(at.hour);
-          logger.info('Highlight playback scheduler tick', {
-            at: at.toISO(),
-            expression: playbackExpression,
-            slot: plan.slot,
-            timezone: 'Asia/Yangon',
-          });
-          if (!mayRunLowPriorityHeavyJob(at)) {
-            logger.info(
-              'Peak football window (17:00–03:00 Yangon) — skip highlight playback check'
-            );
-            return;
-          }
-          try {
-            await this.pipeline.monitorHighlightPlayback({
-              force: false,
-              hour: at.hour,
-            });
-          } catch (err) {
-            logger.error('Scheduled highlight playback check failed', {
-              error: err.message,
-            });
-          }
-        },
-        { timezone: 'Asia/Yangon' }
-      );
+      const playbackExpressions = String(playbackExpression)
+        .split(';')
+        .map((part) => part.trim())
+        .filter(Boolean);
+      const invalidPlayback = playbackExpressions.filter((expression) => !cron.validate(expression));
+      if (!playbackExpressions.length || invalidPlayback.length) {
+        logger.error('Invalid HIGHLIGHT_PLAYBACK_CRON expression', {
+          expression: playbackExpression,
+          invalid: invalidPlayback,
+        });
+      } else {
+        this.highlightPlaybackTasks = playbackExpressions.map((expression) =>
+          cron.schedule(
+            expression,
+            async () => {
+              const at = nowYangon();
+              const plan = monitorPlanForHour(at.hour);
+              logger.info('Highlight playback scheduler tick', {
+                at: at.toISO(),
+                expression,
+                slot: plan.slot,
+                timezone: 'Asia/Yangon',
+              });
+              if (!mayRunLowPriorityHeavyJob(at)) {
+                logger.info(
+                  'Peak football window (17:00–03:00 Yangon) — skip highlight playback check'
+                );
+                return;
+              }
+              try {
+                await this.pipeline.monitorHighlightPlayback({
+                  force: false,
+                  hour: at.hour,
+                });
+              } catch (err) {
+                logger.error('Scheduled highlight playback check failed', {
+                  error: err.message,
+                });
+              }
+            },
+            { timezone: 'Asia/Yangon' }
+          )
+        );
+        this.highlightPlaybackTask = this.highlightPlaybackTasks[0] || null;
+      }
     }
 
     if (this.env.DOMAIN_CHECK_ENABLED === 'false') {
@@ -279,11 +279,12 @@ class Scheduler {
       highlightExpression,
       playbackExpression,
       resultsExpression,
-      tipsExpression,
+      newsExpression,
       domainExpression,
       timezone: 'Asia/Yangon',
       peakWindow: '17:00–03:00 Asia/Yangon (Matches only)',
-      heavyJobPriority: 'matches > highlights > tips > results',
+      newsWindow: '06:00–16:00 Asia/Yangon',
+      heavyJobPriority: 'matches > highlights > results > news',
     });
   }
 
@@ -296,17 +297,18 @@ class Scheduler {
       this.highlightTask.stop();
       this.highlightTask = null;
     }
-    if (this.highlightPlaybackTask) {
-      this.highlightPlaybackTask.stop();
-      this.highlightPlaybackTask = null;
+    for (const task of this.highlightPlaybackTasks || []) {
+      task.stop();
     }
-    if (this.channelsTask) {
-      this.channelsTask.stop();
-      this.channelsTask = null;
+    this.highlightPlaybackTasks = [];
+    this.highlightPlaybackTask = null;
+    if (this.resultsTask) {
+      this.resultsTask.stop();
+      this.resultsTask = null;
     }
-    if (this.tipsTask) {
-      this.tipsTask.stop();
-      this.tipsTask = null;
+    if (this.newsTask) {
+      this.newsTask.stop();
+      this.newsTask = null;
     }
     if (this.domainTask) {
       this.domainTask.stop();

@@ -93,8 +93,8 @@ async function run() {
     idleSnap.running === false &&
       idleSnap.highlightRunning === false &&
       idleSnap.playbackRunning === false &&
-      idleSnap.tipsRunning === false &&
       idleSnap.resultsRunning === false &&
+      idleSnap.newsRunning === false &&
       idleSnap.mainLiveRunning === false &&
       idleSnap.mainLivePending === false &&
       idleSnap.domainMonitorRunning === false &&
@@ -212,10 +212,8 @@ async function run() {
         body.timezone === 'Asia/Yangon' &&
         'lastRun' in body &&
         'lastHighlightRun' in body &&
-        'lastTipsRun' in body &&
         typeof body.running === 'boolean' &&
         typeof body.highlightRunning === 'boolean' &&
-        typeof body.tipsRunning === 'boolean' &&
         body.locks &&
         body.pending &&
         typeof body.memoryMb === 'number' &&
@@ -225,6 +223,7 @@ async function run() {
       'expanded health fields are present',
       typeof body.generatedAt === 'string' &&
         typeof body.resultsRunning === 'boolean' &&
+        typeof body.newsRunning === 'boolean' &&
         typeof body.mainLiveRunning === 'boolean' &&
         typeof body.mainLivePending === 'boolean' &&
         typeof body.domainMonitorRunning === 'boolean' &&
@@ -242,7 +241,6 @@ async function run() {
     typeof diag.running === 'boolean' &&
       typeof diag.highlightRunning === 'boolean' &&
       typeof diag.playbackRunning === 'boolean' &&
-      typeof diag.tipsRunning === 'boolean' &&
       diag.locks?.pipeline &&
       diag.pending &&
       typeof diag.pending.matches === 'boolean'

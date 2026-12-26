@@ -56,7 +56,7 @@ async function main() {
   const scheduler = new Scheduler(pipeline, process.env);
   scheduler.start();
 
-  // Boot: one job at a time (1GB EC2). Pipeline → highlights → results → tips.
+  // Boot: one job at a time (1GB EC2). Pipeline → highlights → results → news.
   // Avoid forceStreamCheck:true — it deep-scrapes fixtures and OOMs t3.micro.
   setTimeout(() => {
     pipeline
@@ -86,8 +86,8 @@ async function main() {
                   })
                   .finally(() => {
                     setTimeout(() => {
-                      pipeline.runTips({ force: false }).catch((err) => {
-                        logger.error('Initial tips job failed', { error: err.message });
+                      pipeline.runNews().catch((err) => {
+                        logger.error('Initial news job failed', { error: err.message });
                       });
                     }, 15000);
                   });

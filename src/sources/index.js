@@ -3,7 +3,6 @@ const { LuongSonSource } = require('./luongson');
 const { SocoliveSource } = require('./socolive');
 const { XoilacSource } = require('./xoilac');
 const { HighlightSource } = require('./highlight');
-const { TipsSource } = require('./tips');
 const { GenericStreamingSource } = require('./genericStreamingSource');
 const {
   PARSER_REGISTRY,
@@ -19,7 +18,6 @@ module.exports = {
   SocoliveSource,
   XoilacSource,
   HighlightSource,
-  TipsSource,
   GenericStreamingSource,
   PARSER_REGISTRY,
   resolveStreamingParser,

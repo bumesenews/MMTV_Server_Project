@@ -780,19 +780,6 @@
       },
       "logoUrl": "https://imgts.sportpulseapiz.com/football/team/{id}/image/small",
       "notes": "Football results. Website URL is the Referer. Scores load from paths.api. Card class, href, and image attributes are edited from the admin Feeds page."
-    },
-    {
-      "name": "tips",
-      "enabled": true,
-      "type": "tips",
-      "domains": [
-        "https://www.predictz.com/"
-      ],
-      "paths": {
-        "today": "https://www.predictz.com/predictions/",
-        "tomorrow": "https://www.predictz.com/predictions/tomorrow/"
-      },
-      "notes": "PredictZ today + tomorrow tips. Once daily at 14:00 Yangon, when the today table is published. A logo or Cloudflare page is not saved as today."
     }
   ]
 }

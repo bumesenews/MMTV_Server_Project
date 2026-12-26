@@ -1,5 +1,5 @@
 /**
- * Highlight playback monitor: 06/12/16 policy, recovery, overlap, JSON shape.
+ * Highlight playback monitor: 07:40/13:10/16:00 policy, recovery, overlap, JSON shape.
  * Run: node scripts/testHighlightPlaybackMonitor.js
  */
 const { DEFAULT_CRONS } = require('../src/utils/jobSchedule');
@@ -126,20 +126,20 @@ function makeDeps(overrides = {}) {
 
 (async () => {
   console.log('\n=== schedules ===');
-  assert('playback cron is 06:00, 12:00, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '0 6,12,16 * * *');
-  assert('monitor cron constant matches', MONITOR_CRON === '0 6,12,16 * * *');
+  assert('playback cron is 07:40, 13:10, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '40 7 * * *;10 13 * * *;0 16 * * *');
+  assert('monitor cron constant matches', MONITOR_CRON === '40 7 * * *;10 13 * * *;0 16 * * *');
   assert('highlight scrape cron stays 05:00 and 08:00', DEFAULT_CRONS.HIGHLIGHT_CRON === '0 5,8 * * *');
-  assert('06:00 is playback only', monitorPlanForHour(6).discoverNew === false && monitorPlanForHour(6).websiteAccess === 'only_if_failed');
-  assert('12:00 checks playback and discovers', monitorPlanForHour(12).discoverNew === true && monitorPlanForHour(12).checkPlayback === true);
+  assert('07:40 is playback only', monitorPlanForHour(7).discoverNew === false && monitorPlanForHour(7).websiteAccess === 'only_if_failed');
+  assert('13:10 checks playback and discovers', monitorPlanForHour(13).discoverNew === true && monitorPlanForHour(13).checkPlayback === true);
   assert('16:00 is playback first / website only if failed', monitorPlanForHour(16).discoverNew === false && monitorPlanForHour(16).websiteAccess === 'only_if_failed');
 
-  console.log('\n=== 06:00 / 16:00 website rules ===');
+  console.log('\n=== 07:40 / 16:00 website rules ===');
   {
     const { state, deps } = makeDeps();
-    const result = await executeHighlightMonitor(monitorPlanForHour(6), deps);
-    assert('06:00 all working does not access websites', state.website.length === 0 && result.report.website.accessed === false);
-    assert('06:00 all working does not write JSON', state.writes === 0 && result.report.json.unchanged === true);
-    assert('06:00 records successful playback', result.report.outcome === 'playback_successful');
+    const result = await executeHighlightMonitor(monitorPlanForHour(7), deps);
+    assert('07:40 all working does not access websites', state.website.length === 0 && result.report.website.accessed === false);
+    assert('07:40 all working does not write JSON', state.writes === 0 && result.report.json.unchanged === true);
+    assert('07:40 records successful playback', result.report.outcome === 'playback_successful');
     assert('browser released after success', state.browserClosed === 1);
   }
   {
@@ -159,13 +159,13 @@ function makeDeps(overrides = {}) {
     assert('working URL left unchanged', state.feeds.highlight1.find((row) => row.id === 'h1-a').m3u8.includes('h1-a.m3u8'));
   }
 
-  console.log('\n=== 12:00 playback then discovery ===');
+  console.log('\n=== 13:10 playback then discovery ===');
   {
     const { state, deps } = makeDeps();
-    const result = await executeHighlightMonitor(monitorPlanForHour(12), deps);
-    assert('12:00 checks existing playback first', result.report.playback.working === 3);
-    assert('12:00 discovers website data', state.discovered === 1 && result.report.website.accessed === true);
-    assert('12:00 no new data leaves outcome clear', result.report.outcome === 'no_new_data');
+    const result = await executeHighlightMonitor(monitorPlanForHour(13), deps);
+    assert('13:10 checks existing playback first', result.report.playback.working === 3);
+    assert('13:10 discovers website data', state.discovered === 1 && result.report.website.accessed === true);
+    assert('13:10 no new data leaves outcome clear', result.report.outcome === 'no_new_data');
   }
   {
     const { state, deps } = makeDeps({
@@ -184,11 +184,11 @@ function makeDeps(overrides = {}) {
         };
       },
     });
-    const result = await executeHighlightMonitor(monitorPlanForHour(12), deps);
+    const result = await executeHighlightMonitor(monitorPlanForHour(13), deps);
     const ids = state.feeds.highlight1.map((row) => row.id);
     assert('new match added', ids.includes('h1-c'));
     assert('duplicate match not added twice', ids.filter((id) => id === 'h1-a').length === 1);
-    assert('12:00 reports new data', result.report.website.newMatches === 1);
+    assert('13:10 reports new data', result.report.website.newMatches === 1);
   }
 
   console.log('\n=== recovery safety ===');
@@ -202,7 +202,7 @@ function makeDeps(overrides = {}) {
     });
     state.playable.delete('h1-b');
     const before = state.feeds.highlight1.find((row) => row.id === 'h1-b').m3u8;
-    const result = await executeHighlightMonitor(monitorPlanForHour(6), deps);
+    const result = await executeHighlightMonitor(monitorPlanForHour(7), deps);
     const after = state.feeds.highlight1.find((row) => row.id === 'h1-b').m3u8;
     assert('invalid replacement URL is rejected', result.report.recovery.validated === 0);
     assert('existing valid/previous URL preserved when recovery fails', after === before);
@@ -237,7 +237,7 @@ function makeDeps(overrides = {}) {
     const pipeline = new Pipeline({ PIPELINE_MAX_RUN_MS: String(20 * 60 * 1000) });
     pipeline.playbackRunning = true;
     pipeline._playbackSince = Date.now();
-    const overlap = await pipeline.monitorHighlightPlayback({ force: true, hour: 6 });
+    const overlap = await pipeline.monitorHighlightPlayback({ force: true, hour: 7 });
     assert('overlapping monitor runs are rejected', overlap.reason === 'already_running');
     pipeline.playbackRunning = false;
     pipeline._playbackSince = 0;
@@ -248,7 +248,7 @@ function makeDeps(overrides = {}) {
   {
     const { state, deps } = makeDeps({ liveBusy: true });
     state.playable.delete('h1-b');
-    const result = await executeHighlightMonitor(monitorPlanForHour(6), deps);
+    const result = await executeHighlightMonitor(monitorPlanForHour(7), deps);
     assert('recovery deferred while Live is busy', result.report.deferred === true && result.report.outcome === 'deferred');
     assert('deferred recovery does not scrape', state.recoverCalls.length === 0);
     assert('deferred job still released the browser hook', state.browserClosed === 1);

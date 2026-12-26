@@ -276,8 +276,6 @@ function generateFlutterJson(matches, meta = {}, extras = {}) {
     source: h.source || 'highlight',
   }));
 
-  const channels = [];
-
   const payload = {
     version: 1,
     generatedAt: nowYangon().toISO(),
@@ -286,8 +284,6 @@ function generateFlutterJson(matches, meta = {}, extras = {}) {
     matches: cleanedMatches,
     highlights,
     highlightCount: highlights.length,
-    channels,
-    channelCount: channels.length,
     meta: {
       ...meta,
       liveCount: cleanedMatches.filter((m) => m.status === 'LIVE').length,
@@ -298,13 +294,11 @@ function generateFlutterJson(matches, meta = {}, extras = {}) {
         0
       ),
       highlightCount: highlights.length,
-      channelCount: channels.length,
     },
   };
 
   // Avoid nesting bulky arrays twice in meta
   delete payload.meta.highlights;
-  delete payload.meta.channels;
   // Scraper site config belongs in config/sources.json, not the Flutter feed
   delete payload.meta.sourcesDoc;
 

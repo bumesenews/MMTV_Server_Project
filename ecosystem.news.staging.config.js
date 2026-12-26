@@ -7,6 +7,7 @@ module.exports = {
     {
       name: 'football-news-staging',
       script: 'src/news/index.js',
+      args: '--standalone',
       cwd: STAGING_ROOT,
       instances: 1,
       exec_mode: 'fork',
@@ -17,7 +18,7 @@ module.exports = {
         NODE_ENV: 'production',
         TZ: 'Asia/Yangon',
         NEWS_DATA_DIR: path.join(STAGING_ROOT, 'data', 'news-staging'),
-        NEWS_CRON: '20 6,9,12,15 * * *',
+        NEWS_CRON: '40 6,9,12,15 * * *',
         NEWS_PEAK_START_HOUR: '16',
         NEWS_PEAK_END_HOUR: '6',
         NEWS_HTTP_TIMEOUT_MS: '15000',

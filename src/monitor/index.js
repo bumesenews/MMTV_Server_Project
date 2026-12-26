@@ -24,7 +24,6 @@ function startMonitoring({ pipeline, env = process.env } = {}) {
       Boolean(
         pipeline?.running ||
           pipeline?.highlightRunning ||
-          pipeline?.tipsRunning ||
           pipeline?.playbackRunning ||
           pipeline?.browser?.isConnected?.()
       ),

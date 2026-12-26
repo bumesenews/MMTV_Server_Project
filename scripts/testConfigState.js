@@ -872,7 +872,7 @@ async function run() {
     );
   }
 
-  console.log('\n=== Expire kickoff+2h (Basel 21:00 Yangon) ===');
+  console.log('\n=== Expire kickoff+3h (Basel 21:00 Yangon) ===');
   {
     const {
       isMatchExpired,
@@ -890,12 +890,12 @@ async function run() {
     const kickSec = toUtcUnixSeconds(kickoff);
     assert('9:00 PM Yangon kickoff parses', kickSec != null);
     assert(
-      'still kept at kickoff+2h exactly',
-      isMatchExpired(match, kickSec + 7200) === false
+      'still kept at kickoff+3h exactly',
+      isMatchExpired(match, kickSec + 10800) === false
     );
     assert(
-      'removed after kickoff+2h+1s',
-      isMatchExpired(match, kickSec + 7201) === true
+      'removed after kickoff+3h+1s',
+      isMatchExpired(match, kickSec + 10801) === true
     );
     assert(
       '11:38 AM Yangon (before 9:00 PM) does not expire',
@@ -917,21 +917,33 @@ async function run() {
     );
     const { matches: endedWithStream, removed: removedAtTwoHours } = filterExpiredMatches(
       [match],
-      kickSec + 7200
+      kickSec + 10800
     );
     assert(
-      'a live stream is removed when status becomes End at kickoff+2h',
+      'a live stream is removed when status becomes End at kickoff+3h',
       removedAtTwoHours === 1 && endedWithStream.length === 0
     );
+    const { enrichMatchState: enrichLiveWindow } = require('../src/services/statusService');
+    const stillLiveAtTwoHours = enrichLiveWindow(match, { nowSec: kickSec + 2 * 60 * 60 });
+    assert(
+      'a valid stream stays LIVE at kickoff+2h',
+      stillLiveAtTwoHours.status === 'LIVE' &&
+        (stillLiveAtTwoHours.streams || []).some((s) => s && s.url)
+    );
+    const endedAtThreeHours = enrichLiveWindow(match, { nowSec: kickSec + 3 * 60 * 60 });
+    assert(
+      'a valid stream becomes END and loses stream URLs at kickoff+3h',
+      endedAtThreeHours.status === 'END' && (endedAtThreeHours.streams || []).length === 0
+    );
     const { matches: kept, removed } = filterExpiredMatches(
-      [match, { matchId: 'later', kickoff: '2026-08-16T23:30:00.000+06:30' }],
-      kickSec + 7201
+      [match, { matchId: 'later', kickoff: '2026-08-17T01:30:00.000+06:30' }],
+      kickSec + 10801
     );
     assert(
       'expire drops only the 21:00 row',
       removed === 1 && kept.length === 1 && kept[0].matchId === 'later'
     );
-    const sync = syncMatchesForDelivery([match], [match], { nowSec: kickSec + 7201 });
+    const sync = syncMatchesForDelivery([match], [match], { nowSec: kickSec + 10801 });
     assert(
       'sync removes expired even if scrape still returns it',
       sync.matches.length === 0

@@ -26,13 +26,6 @@ function createApiRouter({ pipeline, cache, requireApiKey }) {
     }
   });
 
-  router.post('/pipeline/tips', async (req, res) => {
-    if (!requireApiKey(req, res)) return;
-    const force = Boolean(req.body?.force || req.query.force);
-    const result = await pipeline.runTips({ force });
-    return res.status(result.ok ? 200 : 500).json(result);
-  });
-
   router.get('/matches', (req, res) => {
     if (!requireApiKey(req, res)) return;
     const data = cache.getCurrent();
@@ -89,7 +82,6 @@ function createApiRouter({ pipeline, cache, requireApiKey }) {
       highlights: 'highlight',
       highlight1: 'highlight1',
       highlight2: 'highlight2',
-      tips: 'tips',
       results: 'results',
     };
     const key = map[name];

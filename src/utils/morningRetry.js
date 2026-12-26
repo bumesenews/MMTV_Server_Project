@@ -35,7 +35,7 @@ function writeState(state, file = stateFile()) {
 /**
  * Once a Yangon day has fresh data, a later empty run keeps that flag.
  * @param {object} state
- * @param {'highlights'|'results'|'tips'} feed
+ * @param {'highlights'|'results'} feed
  * @param {boolean} fresh
  */
 function applyMorningResult(state, feed, when, fresh) {
@@ -49,7 +49,7 @@ function applyMorningResult(state, feed, when, fresh) {
  * Primary hours always run.
  * Highlights 08:00 always runs: 02:30 Yangon kickoffs often finish after 05:00,
  * and signed playback URLs can make that first scrape look "fresh".
- * Results and tips retry only when today is not already fresh.
+ * Results retry only when today is not already fresh.
  */
 function morningSlotShouldRun(feed, when, state) {
   const spec = MORNING_FEEDS[feed];

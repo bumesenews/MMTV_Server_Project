@@ -68,8 +68,8 @@ function idleLiveHealth(overrides = {}) {
     running: false,
     highlightRunning: false,
     playbackRunning: false,
-    tipsRunning: false,
     resultsRunning: false,
+    newsRunning: false,
     mainLiveRunning: false,
     mainLivePending: false,
     domainMonitorRunning: false,
@@ -81,13 +81,12 @@ function idleLiveHealth(overrides = {}) {
       pipeline: { active: false },
       highlight: { active: false },
       highlightPlayback: { active: false },
-      tips: { active: false },
+      news: { active: false },
     },
     pending: {
       matches: false,
       forceStreamCheck: false,
       highlights: false,
-      tips: false,
       mainLive: false,
     },
     memoryMb: 90,
@@ -104,7 +103,7 @@ function idleLiveHealth(overrides = {}) {
         ...base.locks.highlightPlayback,
         ...(overrides.locks?.highlightPlayback || {}),
       },
-      tips: { ...base.locks.tips, ...(overrides.locks?.tips || {}) },
+      news: { ...base.locks.news, ...(overrides.locks?.news || {}) },
     },
     pending: {
       ...base.pending,
@@ -174,7 +173,7 @@ function inspectHealthFreshness(health, { now, maxAgeMs } = {}) {
   return { verifiable: true, stale: false, reason: null, ageMs };
 }
 
-function liveJobsBusy(health, { now, maxAgeMs } = {}) {
+function liveJobsBusy(health, { now, maxAgeMs, ignoreNewsRunning = false } = {}) {
   const parsed = parseHealthPayload(health);
   if (!parsed.ok) return { busy: true, reason: parsed.reason };
   const snapshot = parsed.health;
@@ -193,11 +192,11 @@ function liveJobsBusy(health, { now, maxAgeMs } = {}) {
   if (isBusyFlag(snapshot.locks?.highlightPlayback)) {
     return { busy: true, reason: 'highlight_playback_running' };
   }
-  if (isBusyFlag(snapshot.tipsRunning) || isBusyFlag(snapshot.locks?.tips)) {
-    return { busy: true, reason: 'tips_running' };
-  }
   if (isBusyFlag(snapshot.resultsRunning)) {
     return { busy: true, reason: 'results_running' };
+  }
+  if (!ignoreNewsRunning && isBusyFlag(snapshot.newsRunning)) {
+    return { busy: true, reason: 'news_running' };
   }
   if (isBusyFlag(snapshot.mainLiveRunning)) {
     return { busy: true, reason: 'main_live_running' };
@@ -222,9 +221,6 @@ function liveJobsBusy(health, { now, maxAgeMs } = {}) {
   }
   if (isBusyFlag(snapshot.pending?.highlights)) {
     return { busy: true, reason: 'pending_highlights' };
-  }
-  if (isBusyFlag(snapshot.pending?.tips)) {
-    return { busy: true, reason: 'pending_tips' };
   }
   if (isBusyFlag(snapshot.pending?.forceStreamCheck)) {
     return { busy: true, reason: 'pending_force_stream_check' };
@@ -265,20 +261,19 @@ function liveJobsBusy(health, { now, maxAgeMs } = {}) {
   if (!isBoolean(snapshot.highlightRunning) && !isBoolean(snapshot.locks?.highlight?.active)) {
     return { busy: true, reason: 'live_status_missing' };
   }
-  if (!isBoolean(snapshot.tipsRunning) && !isBoolean(snapshot.locks?.tips?.active)) {
-    return { busy: true, reason: 'live_status_missing' };
-  }
   if (!isBoolean(snapshot.playbackRunning) && !isBoolean(snapshot.locks?.highlightPlayback?.active)) {
     return { busy: true, reason: 'playback_status_missing' };
   }
   if (!isBoolean(snapshot.resultsRunning)) {
     return { busy: true, reason: 'results_status_missing' };
   }
+  if (snapshot.newsRunning != null && !isBoolean(snapshot.newsRunning)) {
+    return { busy: true, reason: 'news_status_invalid' };
+  }
   if (
     !isBoolean(snapshot.locks?.pipeline?.active) ||
     !isBoolean(snapshot.locks?.highlight?.active) ||
-    !isBoolean(snapshot.locks?.highlightPlayback?.active) ||
-    !isBoolean(snapshot.locks?.tips?.active)
+    !isBoolean(snapshot.locks?.highlightPlayback?.active)
   ) {
     return { busy: true, reason: 'locks_status_missing' };
   }
@@ -287,7 +282,6 @@ function liveJobsBusy(health, { now, maxAgeMs } = {}) {
     typeof snapshot.pending !== 'object' ||
     !isPendingValue(snapshot.pending.matches) ||
     !isPendingValue(snapshot.pending.highlights) ||
-    !isPendingValue(snapshot.pending.tips) ||
     !isPendingValue(snapshot.pending.forceStreamCheck) ||
     !isPendingValue(snapshot.pending.mainLive)
   ) {
@@ -316,6 +310,9 @@ async function evaluateResourceGuard({
   httpGet,
   platform,
   readFile,
+  healthSnapshot,
+  getHealth,
+  ignoreNewsRunning = false,
 } = {}) {
   const ram = ramSnapshot(osModule, { platform, readFile });
 
@@ -333,12 +330,18 @@ async function evaluateResourceGuard({
 
   let health;
   try {
-    health = await fetchHealth({
-      healthUrl: config.healthUrl,
-      healthApiKey: config.healthApiKey,
-      timeoutMs: config.httpTimeoutMs,
-      httpGet,
-    });
+    if (healthSnapshot) {
+      health = healthSnapshot;
+    } else if (typeof getHealth === 'function') {
+      health = await getHealth();
+    } else {
+      health = await fetchHealth({
+        healthUrl: config.healthUrl,
+        healthApiKey: config.healthApiKey,
+        timeoutMs: config.httpTimeoutMs,
+        httpGet,
+      });
+    }
   } catch (err) {
     return {
       allowed: false,
@@ -358,6 +361,7 @@ async function evaluateResourceGuard({
     now,
     timezone: config.timezone,
     maxAgeMs: config.healthMaxAgeMs,
+    ignoreNewsRunning,
   });
   if (jobs.busy) {
     return { allowed: false, reason: jobs.reason, ram, healthMemoryMb: health.memoryMb || null };

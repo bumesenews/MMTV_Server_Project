@@ -1,5 +1,5 @@
 const { teamMatchKey, Normalizer } = require('../../utils/normalize');
-const { fixtureKey, yangonDateFromMatch } = require('../tipsMatchFilter');
+const { fixtureKey, yangonDateFromMatch } = require('../fixtureMatchKeys');
 
 function logoUrl(value) {
   const text = String(value || '').trim();

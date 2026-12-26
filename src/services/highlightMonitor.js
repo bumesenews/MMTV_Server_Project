@@ -2,15 +2,15 @@
  * Highlight playback monitoring policy (Asia/Yangon).
  *
  * Scraping stays on HIGHLIGHT_CRON 05:00 and 08:00.
- * This monitor runs at 06:00, 12:00, and 16:00:
- *   06:00 / 16:00 — playback check; visit a source page only to recover a failed match
- *   12:00 — playback check, recover failed matches, then discover new highlight data
+ * This monitor runs at 07:40, 13:10, and 16:00:
+ *   07:40 / 16:00 — playback check; visit a source page only to recover a failed match
+ *   13:10 — playback check, recover failed matches, then discover new highlight data
  */
 const { DateTime } = require('luxon');
 const { ZONE } = require('../utils/time');
 
-const MONITOR_CRON = '0 6,12,16 * * *';
-const MONITOR_HOURS = Object.freeze([6, 12, 16]);
+const MONITOR_CRON = '40 7 * * *;10 13 * * *;0 16 * * *';
+const MONITOR_HOURS = Object.freeze([7, 13, 16]);
 const FEED_KEYS = Object.freeze(['highlight1', 'highlight2']);
 
 function toYangonHour(when = null) {
@@ -34,24 +34,24 @@ function yangonStamp(when = null) {
 }
 
 /**
- * @param {number|null} hour Yangon hour. Manual runs outside 06/12/16 use playback+recover only.
+ * @param {number|null} hour Yangon hour. Manual runs outside 07/13/16 use playback+recover only.
  */
 function monitorPlanForHour(hour) {
   const h = Number(hour);
-  if (h === 12) {
+  if (h === 13) {
     return {
-      hour: 12,
-      slot: '12:00',
+      hour: 13,
+      slot: '13:10',
       checkPlayback: true,
       recoverFailed: true,
       discoverNew: true,
       websiteAccess: 'recover_then_discover',
     };
   }
-  if (h === 6 || h === 16) {
+  if (h === 7 || h === 16) {
     return {
       hour: h,
-      slot: h === 6 ? '06:00' : '16:00',
+      slot: h === 7 ? '07:40' : '16:00',
       checkPlayback: true,
       recoverFailed: true,
       discoverNew: false,

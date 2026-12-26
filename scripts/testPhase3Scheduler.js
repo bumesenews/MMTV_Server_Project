@@ -42,9 +42,10 @@ function yangonAt(hour, minute = 0) {
 console.log('\n=== Phase 3: default crons ===');
 assert('Matches cron every 5 min', DEFAULT_CRONS.PIPELINE_CRON === '*/5 * * * *');
 assert('Highlights 05:00 and 08:00', DEFAULT_CRONS.HIGHLIGHT_CRON === '0 5,8 * * *');
-assert('Highlight playback 06:00, 12:00, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '0 6,12,16 * * *');
+assert('Highlight playback 07:40, 13:10, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '40 7 * * *;10 13 * * *;0 16 * * *');
 assert('Results 06:00 and 10:00', DEFAULT_CRONS.RESULTS_CRON === '0 6,10 * * *');
-assert('Tips 07:00 and 11:00', DEFAULT_CRONS.TIPS_CRON === '0 7,11 * * *');
+assert('Tips cron removed', DEFAULT_CRONS.TIPS_CRON == null);
+assert('News 06:40, 09:40, 12:40, 15:40', DEFAULT_CRONS.NEWS_CRON === '40 6,9,12,15 * * *');
 assert('Timezone Asia/Yangon', ZONE === 'Asia/Yangon');
 
 console.log('\n=== Phase 3: peak window 17:00–03:00 ===');
@@ -68,13 +69,9 @@ for (const [label, hour] of [
     mayRunLowPriorityHeavyJob(when) === false
   );
   assert(
-    `Peak ${label}: Tips blocked`,
-    mayRunLowPriorityHeavyJob(when) === false
-  );
-  assert(
     `Peak ${label}: Matches still selected`,
     selectNextHeavyJob(
-      [HEAVY_JOBS.HIGHLIGHTS, HEAVY_JOBS.TIPS, HEAVY_JOBS.MATCHES],
+      [HEAVY_JOBS.HIGHLIGHTS, HEAVY_JOBS.MATCHES],
       { when }
     ) === HEAVY_JOBS.MATCHES
   );
@@ -87,32 +84,24 @@ assert(
     when: yangonAt(6),
   }) === HEAVY_JOBS.MATCHES
 );
-assert(
-  'Matches vs Tips → Matches',
-  selectNextHeavyJob([HEAVY_JOBS.TIPS, HEAVY_JOBS.MATCHES], {
-    when: yangonAt(8),
-  }) === HEAVY_JOBS.MATCHES
-);
 {
   const order = prioritizeHeavyJobs([
-    HEAVY_JOBS.TIPS,
-    HEAVY_JOBS.MATCHES,
     HEAVY_JOBS.HIGHLIGHTS,
+    HEAVY_JOBS.MATCHES,
   ]);
   assert(
-    'Matches → Highlights → Tips',
+    'Matches → Highlights',
     order.join(',') ===
       [
         HEAVY_JOBS.MATCHES,
         HEAVY_JOBS.HIGHLIGHTS,
-        HEAVY_JOBS.TIPS,
       ].join(',')
   );
 }
 assert(
   'Non-peak without Matches → Highlights first',
   selectNextHeavyJob(
-    [HEAVY_JOBS.TIPS, HEAVY_JOBS.HIGHLIGHTS],
+    [HEAVY_JOBS.HIGHLIGHTS],
     { when: yangonAt(10) }
   ) === HEAVY_JOBS.HIGHLIGHTS
 );
@@ -124,22 +113,22 @@ assert(
     HEAVY_JOBS.HIGHLIGHTS
 );
 assert(
-  '08:00 selects Tips alone',
-  selectNextHeavyJob([HEAVY_JOBS.TIPS], { when: yangonAt(8, 0) }) ===
-    HEAVY_JOBS.TIPS
+  '08:00 selects Highlights alone',
+  selectNextHeavyJob([HEAVY_JOBS.HIGHLIGHTS], { when: yangonAt(8, 0) }) ===
+    HEAVY_JOBS.HIGHLIGHTS
 );
 
 console.log('\n=== Phase 3: locks — active vs stale ===');
 {
   const p = new Pipeline({ PIPELINE_MAX_RUN_MS: String(60 * 1000) });
-  p.tipsRunning = true;
-  p._tipsSince = Date.now();
+  p.highlightRunning = true;
+  p._highlightSince = Date.now();
   p._clearStuckJobLocks();
-  assert('Active lock not cleared', p.tipsRunning === true);
+  assert('Active lock not cleared', p.highlightRunning === true);
 
-  p._tipsSince = Date.now() - 6 * 60 * 1000;
+  p._highlightSince = Date.now() - 6 * 60 * 1000;
   p._clearStuckJobLocks();
-  assert('Stale lock recovered', p.tipsRunning === false && p._tipsSince === 0);
+  assert('Stale lock recovered', p.highlightRunning === false && p._highlightSince === 0);
 
   p.highlightRunning = true;
   p._highlightSince = 0;
@@ -152,46 +141,46 @@ console.log('\n=== Phase 3: duplicate / one-at-a-time / queue Matches ===');
   const p = new Pipeline({ PIPELINE_MAX_RUN_MS: String(20 * 60 * 1000) });
   // Simulate non-peak by only testing lock flags (peak gate uses wall clock —
   // force:true bypasses peak for admin/manual).
-  p.tipsRunning = true;
-  p._tipsSince = Date.now();
+  p.highlightRunning = true;
+  p._highlightSince = Date.now();
 
-  // Matches blocked by tips → queued
+  // Matches blocked by highlights → queued
   const blocked = (() => {
     // Mirror run() gate without starting scrape
     p._clearStuckJobLocks();
-    if (p.tipsRunning) {
+    if (p.highlightRunning) {
       p._pendingMatches = true;
-      return { ok: false, reason: 'tips_running', queued: true };
+      return { ok: false, reason: 'highlight_running', queued: true };
     }
     return { ok: true };
   })();
-  assert('Lower-priority job blocks Matches start', blocked.reason === 'tips_running');
+  assert('Lower-priority job blocks Matches start', blocked.reason === 'highlight_running');
   assert('Matches queued for drain', p._pendingMatches === true);
 
-  // Duplicate tips prevented
+  // Duplicate highlights prevented
   p._pendingMatches = false;
-  const dupTips = (() => {
+  const dupHighlights = (() => {
     p._clearStuckJobLocks();
-    if (p.tipsRunning) return { ok: false, reason: 'already_running' };
+    if (p.highlightRunning) return { ok: false, reason: 'already_running' };
     return { ok: true };
   })();
-  assert('Duplicate heavy Tips prevented', dupTips.reason === 'already_running');
+  assert('Duplicate heavy Highlights prevented', dupHighlights.reason === 'already_running');
 
   // Completion releases lock
-  p.tipsRunning = false;
-  p._tipsSince = 0;
-  assert('Job completion releases lock', p.tipsRunning === false);
+  p.highlightRunning = false;
+  p._highlightSince = 0;
+  assert('Job completion releases lock', p.highlightRunning === false);
 
   // Exception path: finally always clears
-  p.channelsRunning = true;
-  p._channelsSince = Date.now();
+  p.resultsRunning = true;
+  p._resultsSince = Date.now();
   try {
     throw new Error('boom');
   } catch {
-    p.channelsRunning = false;
-    p._channelsSince = 0;
+    p.resultsRunning = false;
+    p._resultsSince = 0;
   }
-  assert('Job exception releases lock', p.channelsRunning === false);
+  assert('Job exception releases lock', p.resultsRunning === false);
 
   // Concurrent heavy jobs not allowed: any second job sees first flag
   p.running = true;
@@ -219,7 +208,6 @@ console.log('\n=== Phase 3: peak API skip (force bypass) ===');
 console.log('\n=== Phase 3: drain priority order (Matches before Highlights) ===');
 {
   const due = [
-    HEAVY_JOBS.TIPS,
     HEAVY_JOBS.HIGHLIGHTS,
     HEAVY_JOBS.MATCHES,
   ];
@@ -227,7 +215,6 @@ console.log('\n=== Phase 3: drain priority order (Matches before Highlights) ===
   const rest = prioritizeHeavyJobs(due.filter((j) => j !== first));
   assert('Drain order starts with Matches', first === HEAVY_JOBS.MATCHES);
   assert('Then Highlights', rest[0] === HEAVY_JOBS.HIGHLIGHTS);
-  assert('Then Tips', rest[1] === HEAVY_JOBS.TIPS);
 }
 
 console.log('\n=== Phase 3: morning retry ===');
@@ -235,8 +222,7 @@ assert('Highlights primary 05:00', MORNING_FEEDS.highlights.primaryHour === 5);
 assert('Highlights retry 08:00', MORNING_FEEDS.highlights.retryHour === 8);
 assert('Results primary 06:00', MORNING_FEEDS.results.primaryHour === 6);
 assert('Results retry 10:00', MORNING_FEEDS.results.retryHour === 10);
-assert('Tips primary 07:00', MORNING_FEEDS.tips.primaryHour === 7);
-assert('Tips retry 11:00', MORNING_FEEDS.tips.retryHour === 11);
+assert('Tips morning feed removed', MORNING_FEEDS.tips == null);
 {
   const at5 = yangonAt(5);
   const at8 = yangonAt(8);
@@ -278,20 +264,39 @@ assert('Tips retry 11:00', MORNING_FEEDS.tips.retryHour === 11);
     morningSlotShouldRun('results', at10, state) === false
   );
   assert('06:00 results still runs after fresh data', morningSlotShouldRun('results', at6, state) === true);
-
-  const at7 = yangonAt(7);
-  const at11 = yangonAt(11);
-  state = applyMorningResult({}, 'tips', at7, false);
-  assert(
-    '11:00 tips runs when 07:00 stored nothing new',
-    morningSlotShouldRun('tips', at11, state) === true
-  );
-  state = applyMorningResult({}, 'tips', at7, true);
-  assert(
-    '11:00 tips skips after new data',
-    morningSlotShouldRun('tips', at11, state) === false
-  );
 }
 
-console.log(`\nPhase 3 results: ${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+async function testInProcessNewsLock() {
+  console.log('\n=== Phase 3: in-process news lock ===');
+  const p = new Pipeline({ NEWS_ENABLED: 'true' });
+  p.running = true;
+  p._runningSince = Date.now();
+  const queued = await p.runNews();
+  assert('News queues while Matches are running', queued.queued === true && queued.reason === 'live_busy');
+  assert('Queued news flag is set', p._pendingNews === true);
+  p.running = false;
+  p._runningSince = 0;
+  p._pendingNews = false;
+
+  const draining = new Pipeline({ NEWS_ENABLED: 'true' });
+  draining._drainingQueued = true;
+  const drainQueued = await draining.runNews();
+  assert(
+    'News queues while the job drain is active',
+    drainQueued.queued === true && draining._pendingNews === true
+  );
+  draining._drainingQueued = false;
+  draining._pendingNews = false;
+
+  const disabled = new Pipeline({ NEWS_ENABLED: 'false' });
+  const skipped = await disabled.runNews();
+  assert('NEWS_ENABLED=false skips the news job', skipped.reason === 'disabled');
+
+  console.log(`\nPhase 3 results: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+
+testInProcessNewsLock().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

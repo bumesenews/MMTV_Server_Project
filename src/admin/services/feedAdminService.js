@@ -1,9 +1,6 @@
-const {
-  formatHighlightsDelivery,
-  formatTipsDelivery,
-} = require('../../services/deliveryFormats');
+const { formatHighlightsDelivery } = require('../../services/deliveryFormats');
 
-const FEED_KEYS = new Set(['highlight1', 'highlight2', 'tips', 'results']);
+const FEED_KEYS = new Set(['highlight1', 'highlight2', 'results']);
 
 const FEED_META = {
   highlight1: {
@@ -16,11 +13,6 @@ const FEED_META = {
     githubFile: 'highlight2.json',
     defaultSource: 'https://socolivepp.tv/',
   },
-  tips: {
-    label: 'Tips (PredictZ)',
-    githubFile: 'tips.json',
-    defaultSource: 'https://www.predictz.com/',
-  },
   results: {
     label: 'Football Results',
     githubFile: 'results.json',
@@ -32,7 +24,7 @@ function assertFeedKey(key) {
   const normalized = String(key || '').trim().toLowerCase();
   if (!FEED_KEYS.has(normalized)) {
     throw new Error(
-      `Unknown feed "${key}". Allowed: highlight1, highlight2, tips, results`
+      `Unknown feed "${key}". Allowed: highlight1, highlight2, results`
     );
   }
   return normalized;
@@ -62,17 +54,6 @@ function normalizeFeed(feedKey, raw) {
         scraped_at: raw.scraped_at || now,
       }
     );
-  }
-
-  if (key === 'tips') {
-    if (!raw.today && !raw.tomorrow) {
-      throw new Error('Expected tips object with today and/or tomorrow sections');
-    }
-    return formatTipsDelivery({
-      ...raw,
-      scraped_at: raw.scraped_at || now,
-      timezone: raw.timezone || 'Asia/Yangon',
-    });
   }
 
   if (key === 'results') {
@@ -128,17 +109,6 @@ function feedSummary(feedKey, data) {
       count: Number(data.count) || (data.highlights || []).length,
       scraped_at: data.scraped_at || null,
       empty: !(data.highlights || []).length,
-    };
-  }
-  if (key === 'tips') {
-    const today = data.today?.tips?.length || 0;
-    const tomorrow = data.tomorrow?.tips?.length || 0;
-    return {
-      feedKey: key,
-      label: FEED_META[key].label,
-      count: Number(data.count) || today + tomorrow,
-      scraped_at: data.scraped_at || null,
-      empty: today + tomorrow === 0,
     };
   }
   if (key === 'results') {

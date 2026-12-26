@@ -114,7 +114,7 @@ function classifySourceError(err) {
 function slotLeadLabel(slot) {
   if (!slot) return 'unknown';
   if (slot.early) return 'early';
-  if (slot.live) return 'live (kickoff to +2h)';
+  if (slot.live) return 'live (kickoff to +3h)';
   const n = Number(slot.maxInclusive);
   return Number.isFinite(n) ? `-${n} minutes` : String(slot.id || 'unknown');
 }

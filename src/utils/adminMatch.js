@@ -439,7 +439,7 @@ function setManualMatchStatus(doc, matchId, status, snapshot = null) {
     ...(snap ? { snapshot: { ...snap, status: nextStatus, statusLocked: true } } : {}),
   };
   // A manual End leaves the Match list. The lock stays so the next scrape
-  // cannot put the same fixture back before kickoff+2h.
+  // cannot put the same fixture back before kickoff+3h.
   const matches = listAdminEntries(base)
     .filter((match) => !(match.matchId === id && nextStatus === 'END'))
     .map((match) => {
