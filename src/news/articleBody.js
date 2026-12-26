@@ -24,6 +24,22 @@ function collectParagraphs($, root) {
   return paragraphs;
 }
 
+function extractArticleImage(html) {
+  const $ = cheerio.load(String(html || ''));
+  const candidates = [
+    $('meta[property="og:image"]').attr('content'),
+    $('meta[name="og:image"]').attr('content'),
+    $('meta[name="twitter:image"]').attr('content'),
+    $('meta[property="twitter:image"]').attr('content'),
+    $('link[rel="image_src"]').attr('href'),
+  ];
+  for (const candidate of candidates) {
+    const url = String(candidate || '').trim();
+    if (/^https?:\/\//i.test(url)) return url;
+  }
+  return '';
+}
+
 function extractArticleBody(html, sourceId, { maxLength = 1800 } = {}) {
   const $ = cheerio.load(String(html || ''));
   $('script, style, noscript, iframe, figure, aside, nav, footer').remove();
@@ -142,17 +158,20 @@ async function enrichArticleSummary(article, { config, httpGet, log } = {}) {
       httpGet,
       maxBytes: config?.articleMaxBytes,
     });
+    const imageUrl = String(article.imageUrl || '').trim() || extractArticleImage(html) || null;
     const body = extractArticleBody(html, article.source, {
       maxLength: config?.articleBodyMaxLength || 14000,
     });
     const current = String(article.originalSummary || article.summary || '').trim();
     if (!body || body.length < current.length + 80) {
-      return { ...article, bodyExtracted: true };
+      return { ...article, imageUrl, bodyExtracted: true, imageExtracted: true };
     }
     return {
       ...article,
+      imageUrl,
       sourceBody: body,
       bodyExtracted: true,
+      imageExtracted: true,
     };
   } catch (err) {
     log?.warn?.('News article body fetch failed; keeping RSS summary', {
@@ -163,10 +182,37 @@ async function enrichArticleSummary(article, { config, httpGet, log } = {}) {
   }
 }
 
+async function enrichArticleImage(article, { config, httpGet, log } = {}) {
+  if (String(article?.imageUrl || '').trim()) return article;
+  if (!article?.url || article.imageExtracted) return article;
+  try {
+    const html = await fetchArticleHtml(article.url, {
+      timeoutMs: config?.httpTimeoutMs,
+      userAgent: config?.userAgent,
+      httpGet,
+      maxBytes: config?.articleMaxBytes,
+    });
+    const imageUrl = extractArticleImage(html) || null;
+    return {
+      ...article,
+      imageUrl,
+      imageExtracted: true,
+    };
+  } catch (err) {
+    log?.warn?.('News article image fetch failed; leaving image empty', {
+      articleId: article.id,
+      error: err.message,
+    });
+    return article;
+  }
+}
+
 module.exports = {
   extractArticleBody,
+  extractArticleImage,
   fetchArticleHtml,
   enrichArticleSummary,
+  enrichArticleImage,
   needsLongerSummary,
   needsFullerMyanmar,
   sourceTextForTranslation,

@@ -8,7 +8,7 @@ const path = require('path');
 const { DateTime } = require('luxon');
 
 const { loadNewsConfig } = require('../src/news/config');
-const { extractArticleBody, needsLongerSummary, needsFullerMyanmar, myanmarLineCount } = require('../src/news/articleBody');
+const { extractArticleBody, extractArticleImage, needsLongerSummary, needsFullerMyanmar, myanmarLineCount } = require('../src/news/articleBody');
 const { runNewsTick } = require('../src/news/newsAgent');
 const { formatNewsMessage } = require('../src/news/telegramChannel');
 const { classifySummaryDepth, buildTranslationPrompt, formatMyanmarSummaryLines } = require('../src/news/summarizer');
@@ -36,7 +36,9 @@ const ESPN_XML = `<?xml version="1.0" encoding="UTF-8"?>
 </item>
 </channel></rss>`;
 
-const ESPN_HTML = `<!doctype html><html><body>
+const ESPN_HTML = `<!doctype html><html><head>
+  <meta property="og:image" content="https://a2.espncdn.com/combiner/i?img=/photo/2026/1224/ronaldo.jpg">
+</head><body>
 <article>
   <div class="article-body">
     <p>Cristiano Ronaldo scored a second-half penalty as Al Nassr beat Al Ahli 3-1 to win the Saudi Super Cup on Wednesday night in Riyadh.</p>
@@ -54,6 +56,7 @@ async function run() {
   console.log('Article body extraction');
   const body = extractArticleBody(ESPN_HTML, 'espn', { maxLength: 1800 });
   assert('ESPN article body keeps several paragraphs', body.includes('Saudi Super Cup') && body.includes('sold-out crowd'));
+  assert('ESPN article page exposes an og:image', extractArticleImage(ESPN_HTML).includes('espncdn.com'));
   assert('short RSS blurb needs a longer summary', needsLongerSummary({ originalSummary: 'Cristiano Ronaldo scored a second-half penalty as Al Nassr beat Al Ahli 3-1.' }));
   assert(
     'short Myanmar summary still needs a fuller translation after the body is fetched',
@@ -155,6 +158,7 @@ async function run() {
   assert('OpenAI receives the longer article body', seenSummary.includes('sold-out crowd'));
   assert('OpenAI is told not to pad or invent missing facts', seenPrompt.includes('Never invent facts') && seenPrompt.includes('write fewer lines'));
   assert('public English summary stays the RSS blurb', String(article.summary).includes('second-half penalty') && !String(article.summary).includes('sold-out crowd'));
+  assert('public feed stores the article image from the story page', String(article.imageUrl || '').includes('espncdn.com'));
   assert('Telegram message uses the longer Myanmar summary', formatNewsMessage(article).includes('ဆော်ဒီ ဆူပါဖလား'));
   assert('stored Myanmar summary is longer than the old one-sentence post', String(article.myanmarSummary).length > 180);
 

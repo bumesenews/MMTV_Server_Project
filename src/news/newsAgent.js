@@ -5,7 +5,7 @@ const { DuplicateStore, readJsonResult } = require('./duplicateStore');
 const { RetryQueue } = require('./retryQueue');
 const { classifyArticle } = require('./classifier');
 const { summarizeArticle, translationEnabled } = require('./summarizer');
-const { enrichArticleSummary, needsLongerSummary, needsFullerMyanmar } = require('./articleBody');
+const { enrichArticleSummary, enrichArticleImage, needsLongerSummary, needsFullerMyanmar } = require('./articleBody');
 const { qualityCheck } = require('./qualityCheck');
 const { evaluateResourceGuard } = require('./resourceGuard');
 const { publishLocalNews } = require('./newsPublisher');
@@ -163,9 +163,10 @@ async function processOneArticle(raw, { config, store, retryQueue, log, httpPost
     notifyPush: classification.category === 'breaking' ? classification.notifyPush : false,
     classificationReason: classification.reason,
   };
-  const article = translationEnabled(config)
+  const summarized = translationEnabled(config)
     ? await enrichArticleSummary(classified, { config, httpGet, log })
     : classified;
+  const article = await enrichArticleImage(summarized, { config, httpGet, log });
 
   const summary = await summarizeArticle(article, {
     config,
@@ -303,6 +304,34 @@ async function translateMissingArticles({
   }
 
   return { translated, attempted: pending.length, paused: false };
+}
+
+async function fillMissingImages({
+  config,
+  articleStore,
+  log,
+  httpGet,
+  beforeOperation,
+} = {}) {
+  const pending = (articleStore.articles || [])
+    .filter((article) => !String(article?.imageUrl || '').trim() && !article?.imageExtracted)
+    .slice(0, config.maxImageFetchesPerRun || 8);
+
+  let updated = 0;
+  for (const article of pending) {
+    if (typeof beforeOperation === 'function') {
+      const guard = await beforeOperation(`image:${article.id}`);
+      if (guard && guard.allowed === false) {
+        return { updated, attempted: pending.length, paused: true, reason: guard.reason, stage: `image:${article.id}` };
+      }
+    }
+    const sourced = await enrichArticleImage(article, { config, httpGet, log });
+    if (sourced.imageUrl || sourced.imageExtracted) {
+      articleStore.upsertMany([sourced]);
+      if (sourced.imageUrl) updated += 1;
+    }
+  }
+  return { updated, attempted: pending.length, paused: false };
 }
 
 async function runNewsTick({
@@ -457,6 +486,22 @@ async function runNewsTickLocked({
         collected,
       });
     }
+    const images = await fillMissingImages({
+      config,
+      articleStore,
+      log,
+      httpGet,
+      beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
+    });
+    if (images.paused) {
+      return pausedTickResult({
+        store,
+        articleStore,
+        reason: images.reason,
+        stage: images.stage,
+        collected,
+      });
+    }
     const publishGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_publication' });
     if (!publishGuard.allowed) {
       return pausedTickResult({
@@ -474,7 +519,7 @@ async function runNewsTickLocked({
       existingFeed,
       sourceUsed: existingFeed.articles[0]?.source || null,
       now,
-      storedCount: translation.translated,
+      storedCount: translation.translated + images.updated,
     });
     const deliveryGuard = await recheckLivePriority({ ...guardArgs, stage: 'delivery' });
     if (!deliveryGuard.allowed) {
@@ -638,6 +683,25 @@ async function runNewsTickLocked({
     });
   }
 
+  const images = await fillMissingImages({
+    config,
+    articleStore,
+    log,
+    httpGet,
+    beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
+  });
+  if (images.paused) {
+    return pausedTickResult({
+      store,
+      articleStore,
+      stored,
+      processed,
+      reason: images.reason,
+      stage: images.stage,
+      collected,
+    });
+  }
+
   const publishGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_publication' });
   if (!publishGuard.allowed) {
     return pausedTickResult({
@@ -658,7 +722,7 @@ async function runNewsTickLocked({
     existingFeed,
     sourceUsed: collected.source?.id || existingFeed.articles[0]?.source || null,
     now,
-    storedCount: stored.length + translation.translated,
+    storedCount: stored.length + translation.translated + images.updated,
   });
   const feed = rebuilt.feed;
   const rewritten = rebuilt.rewritten;
@@ -825,8 +889,14 @@ function rebuildPublicFeedIfNeeded({
       storedTitle !== String(published.myanmarTitle || '').trim() ||
       storedSummary !== String(published.myanmarSummary || '').trim() ||
       String(article.originalSummary || article.summary || '').trim() !==
-        String(published.originalSummary || published.summary || '').trim()
+        String(published.originalSummary || published.summary || '').trim() ||
+      String(article.imageUrl || '').trim() !== String(published.imageUrl || '').trim()
     );
+  });
+  const unpublishedImages = (articleStore.articles || []).some((article) => {
+    const published = (existingFeed.articles || []).find((item) => item.id === article.id);
+    if (!published) return false;
+    return String(article.imageUrl || '').trim() !== String(published.imageUrl || '').trim();
   });
   const shouldRewrite =
     storedCount > 0 ||
@@ -835,7 +905,8 @@ function rebuildPublicFeedIfNeeded({
     unpublishedLocal ||
     unpublishedManual ||
     unpublishedTranslation ||
-    unpublishedAiTranslation;
+    unpublishedAiTranslation ||
+    unpublishedImages;
   if (!shouldRewrite) {
     return { feed: existingFeed.feed, rewritten: false, cleaned: false };
   }

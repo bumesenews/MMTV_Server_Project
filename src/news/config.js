@@ -54,6 +54,7 @@ function loadNewsConfig(env = process.env) {
     aiTimeoutMs: envNumber(env.NEWS_AI_TIMEOUT_MS, 60000),
     maxArticlesPerRun: Math.max(1, envNumber(env.NEWS_MAX_ARTICLES_PER_RUN, 3)),
     maxTranslationsPerRun: Math.max(1, envNumber(env.NEWS_MAX_TRANSLATIONS_PER_RUN, 6)),
+    maxImageFetchesPerRun: Math.max(1, envNumber(env.NEWS_MAX_IMAGE_FETCHES_PER_RUN, 20)),
     maxFeedArticles: Math.max(3, envNumber(env.NEWS_MAX_FEED_ARTICLES, 40)),
     retentionDays: Math.max(1, envNumber(env.NEWS_RETENTION_DAYS, 3)),
     maxRetryAttempts: Math.max(1, envNumber(env.NEWS_MAX_RETRY_ATTEMPTS, 3)),
