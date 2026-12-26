@@ -1,0 +1,175 @@
+'use strict';
+
+const axios = require('axios');
+const cheerio = require('cheerio');
+const { stripHtml } = require('./articleExtract');
+
+const DEFAULT_BODY_MAX_BYTES = 800000;
+const SKIP_TEXT = /^(play|close|follow on x|share|copyright)/i;
+
+function clipText(value, maxLength) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  const limit = Number(maxLength);
+  if (!Number.isFinite(limit) || limit <= 0 || text.length <= limit) return text;
+  return text.slice(0, limit).trim();
+}
+
+function collectParagraphs($, root) {
+  const paragraphs = [];
+  root.find('p').each((_, node) => {
+    const text = stripHtml($(node).text());
+    if (!text || text.length < 40 || SKIP_TEXT.test(text)) return;
+    paragraphs.push(text);
+  });
+  return paragraphs;
+}
+
+function extractArticleBody(html, sourceId, { maxLength = 1800 } = {}) {
+  const $ = cheerio.load(String(html || ''));
+  $('script, style, noscript, iframe, figure, aside, nav, footer').remove();
+
+  const roots = [];
+  if (sourceId === 'espn') {
+    roots.push($('.article-body').first());
+  } else if (sourceId === 'bbc') {
+    roots.push($('[data-component="text-block"]').first().parent());
+    roots.push($('article').first());
+  }
+  roots.push($('article').first());
+  roots.push($('main').first());
+
+  let paragraphs = [];
+  for (const root of roots) {
+    if (!root || !root.length) continue;
+    paragraphs = collectParagraphs($, root);
+    if (paragraphs.length >= 2) break;
+  }
+
+  if (paragraphs.length === 0) {
+    const bbcBlocks = [];
+    $('[data-component="text-block"]').each((_, node) => {
+      const text = stripHtml($(node).text());
+      if (text && text.length >= 40) bbcBlocks.push(text);
+    });
+    paragraphs = bbcBlocks;
+  }
+
+  return clipText(paragraphs.join(' '), maxLength);
+}
+
+async function fetchArticleHtml(url, { timeoutMs, userAgent, httpGet, maxBytes = DEFAULT_BODY_MAX_BYTES } = {}) {
+  const getter = httpGet || axios.get;
+  const limit = Math.max(16 * 1024, Number(maxBytes) || DEFAULT_BODY_MAX_BYTES);
+  const response = await getter(url, {
+    timeout: timeoutMs,
+    responseType: 'text',
+    maxRedirects: 5,
+    maxContentLength: limit,
+    maxBodyLength: limit,
+    headers: {
+      'User-Agent': userAgent,
+      Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+    },
+    validateStatus: (status) => status >= 200 && status < 300,
+    transitional: { clarifyTimeoutError: true },
+  });
+  const html = typeof response.data === 'string' ? response.data : String(response.data || '');
+  if (!html.trim()) throw new Error(`Empty article response from ${url}`);
+  if (Buffer.byteLength(html, 'utf8') > limit) {
+    throw new Error(`Article response exceeded ${limit} bytes from ${url}`);
+  }
+  return html;
+}
+
+function sourceTextForTranslation(article) {
+  const body = String(article?.sourceBody || '').trim();
+  if (body) return body;
+  return String(article?.originalSummary || article?.summary || '').trim();
+}
+
+function myanmarLineCount(text) {
+  const myanmar = String(text || '').trim();
+  if (!myanmar) return 0;
+  if (myanmar.includes('\n')) {
+    return myanmar.split(/\n+/).map((line) => line.trim()).filter(Boolean).length;
+  }
+  const sentences = myanmar.split(/။/).map((part) => part.trim()).filter(Boolean);
+  return Math.max(1, sentences.length);
+}
+
+function myanmarLooksShort(article, minLength = 400) {
+  const myanmar = String(article?.myanmarSummary || '').trim();
+  if (!myanmar) return true;
+  const source = sourceTextForTranslation(article);
+  const lines = myanmarLineCount(myanmar);
+  if (source.length >= 1400) return lines < 10;
+  const min = Math.max(80, Number(minLength) || 400);
+  return myanmar.length < Math.min(280, Math.floor(min * 0.7));
+}
+
+function needsLongerSummary(article, minLength = 400) {
+  if (article?.summaryExpanded) return false;
+  const min = Math.max(80, Number(minLength) || 400);
+  const body = String(article?.sourceBody || '').trim();
+  if (body) return myanmarLooksShort(article, min);
+  const summary = String(article?.originalSummary || article?.summary || '').trim();
+  return summary.length < min;
+}
+
+function needsFullerMyanmar(article, minLength = 400) {
+  if (article?.summaryExpanded) return false;
+  const myanmar = String(article?.myanmarSummary || '').trim();
+  if (!myanmar) return false;
+  return needsLongerSummary(article, minLength) && myanmarLooksShort(article, minLength);
+}
+
+async function enrichArticleSummary(article, { config, httpGet, log } = {}) {
+  const minLength = config?.minFullSummaryLength;
+  if (!article?.url || article.summaryExpanded) {
+    return article;
+  }
+  const existingBody = String(article.sourceBody || '').trim();
+  if (existingBody.length >= Math.max(80, Number(minLength) || 400)) {
+    return article;
+  }
+  if (!needsLongerSummary(article, minLength) && !needsFullerMyanmar(article, minLength)) {
+    return article;
+  }
+  try {
+    const html = await fetchArticleHtml(article.url, {
+      timeoutMs: config?.httpTimeoutMs,
+      userAgent: config?.userAgent,
+      httpGet,
+      maxBytes: config?.articleMaxBytes,
+    });
+    const body = extractArticleBody(html, article.source, {
+      maxLength: config?.articleBodyMaxLength || 14000,
+    });
+    const current = String(article.originalSummary || article.summary || '').trim();
+    if (!body || body.length < current.length + 80) {
+      return { ...article, bodyExtracted: true };
+    }
+    return {
+      ...article,
+      sourceBody: body,
+      bodyExtracted: true,
+    };
+  } catch (err) {
+    log?.warn?.('News article body fetch failed; keeping RSS summary', {
+      articleId: article.id,
+      error: err.message,
+    });
+    return article;
+  }
+}
+
+module.exports = {
+  extractArticleBody,
+  fetchArticleHtml,
+  enrichArticleSummary,
+  needsLongerSummary,
+  needsFullerMyanmar,
+  sourceTextForTranslation,
+  myanmarLineCount,
+  DEFAULT_BODY_MAX_BYTES,
+};

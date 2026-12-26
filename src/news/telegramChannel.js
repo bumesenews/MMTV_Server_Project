@@ -23,18 +23,24 @@ function formatNewsMessage(article) {
   const myanmarSummary = String(article?.myanmarSummary || '').trim();
   const title = myanmarTitle || article.originalTitle || article.title;
   const summary = myanmarSummary || article.originalSummary || article.summary || '';
-  return [
+  const lines = [
     '⚽ Football News',
     '',
     title,
     '',
-    summary,
+    ...String(summary).split('\n'),
     '',
     `📰 Source: ${article.attribution || article.sourceName}`,
     `🔗 Read More: ${article.url}`,
-  ]
-    .filter((line, index, arr) => !(line === '' && arr[index - 1] === ''))
-    .join('\n');
+  ].filter((line, index, arr) => !(line === '' && arr[index - 1] === ''));
+  while (lines.join('\n').length > 4096) {
+    const sourceIndex = lines.findIndex((line) => String(line).startsWith('📰 Source:'));
+    let removeAt = sourceIndex - 1;
+    if (lines[removeAt] === '') removeAt -= 1;
+    if (removeAt <= 3) break;
+    lines.splice(removeAt, 1);
+  }
+  return lines.join('\n').slice(0, 4096);
 }
 
 function telegramConfigStatus(config) {
@@ -97,7 +103,7 @@ async function sendNewsArticle(article, config, { httpPost, sleepFn = sleep, log
   for (let attempt = 1; attempt <= maxTries; attempt += 1) {
     try {
       let response;
-      if (article.imageUrl) {
+      if (article.imageUrl && text.length <= 1024) {
         try {
           response = await telegramPost(
             httpPost,

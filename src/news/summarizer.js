@@ -1,6 +1,67 @@
 'use strict';
 
 const axios = require('axios');
+const { sourceTextForTranslation } = require('./articleBody');
+
+const ANALYSIS_TITLE =
+  /\b(analysis|analyse|analyze|opinion|notebook|tactical|explained|reasons?|risky)\b/i;
+
+const DEPTH_TARGETS = {
+  short: { minLines: 10, maxLines: 15, label: 'short news' },
+  regular: { minLines: 15, maxLines: 20, label: 'regular news' },
+  detailed: { minLines: 20, maxLines: 30, label: 'detailed news' },
+  analysis: { minLines: 15, maxLines: 30, label: 'analysis or long report' },
+};
+
+function classifySummaryDepth(article) {
+  const title = String(article?.originalTitle || article?.title || '');
+  const source = sourceTextForTranslation(article);
+  if (ANALYSIS_TITLE.test(title) || source.length >= 8000) return 'analysis';
+  if (source.length >= 4000) return 'detailed';
+  if (source.length > 0 && source.length < 1500) return 'short';
+  return 'regular';
+}
+
+function formatMyanmarSummaryLines(text) {
+  const raw = String(text || '').replace(/\r\n/g, '\n').trim();
+  if (!raw) return '';
+  const lines = raw.includes('\n')
+    ? raw.split(/\n+/)
+    : raw.split(/(?<=။)\s*/);
+  return lines
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function clipMyanmarSummary(text, maxChars = 3800) {
+  const formatted = formatMyanmarSummaryLines(text);
+  if (formatted.length <= maxChars) return formatted;
+  const kept = [];
+  for (const line of formatted.split('\n')) {
+    const next = kept.length ? `${kept.join('\n')}\n${line}` : line;
+    if (next.length > maxChars) break;
+    kept.push(line);
+  }
+  return kept.join('\n') || formatted.slice(0, maxChars).trim();
+}
+
+function buildTranslationPrompt(article) {
+  const depth = classifySummaryDepth(article);
+  const target = DEPTH_TARGETS[depth];
+  return {
+    depth,
+    target,
+    system:
+      'Translate the football news into natural Myanmar. Write the summary as separate lines, with one complete sentence on each line. ' +
+      (depth === 'analysis'
+        ? `This article is ${target.label}. Write up to ${target.maxLines} lines, using only as many lines as the original text supports. `
+        : `This article is ${target.label}. Aim for ${target.minLines} to ${target.maxLines} lines when the original text supports that length. `) +
+      'These line counts are targets, not quotas. Write only from facts in the provided text. If the source does not contain enough information, write fewer lines. Never invent facts, names, quotes, numbers, reasons, background, or future outcomes. ' +
+      'Include each of these points only when it is present in the provided text: 1) what happened; 2) who is involved; 3) why it happened; 4) background context; 5) important numbers, records, and quotes; 6) what may happen next. ' +
+      'Preserve team names, player names, scores, competitions, fees, dates and statistics. Return JSON with keys myanmarTitle and myanmarSummary. myanmarSummary must use newline characters between lines.',
+  };
+}
 
 function skippedRewrite(article, policy) {
   return {
@@ -22,6 +83,7 @@ async function callOpenAiRewrite({ article, config, httpPost }) {
   }
 
   const poster = httpPost || axios.post;
+  const prompt = buildTranslationPrompt(article);
   const response = await poster(
     `${config.openaiBaseUrl.replace(/\/+$/, '')}/chat/completions`,
     {
@@ -31,16 +93,17 @@ async function callOpenAiRewrite({ article, config, httpPost }) {
       messages: [
         {
           role: 'system',
-          content:
-            'Translate and summarize football news into natural Myanmar. Preserve team names, player names, scores, competitions, fees, dates and statistics. Do not invent facts. Return JSON with keys myanmarTitle and myanmarSummary.',
+          content: prompt.system,
         },
         {
           role: 'user',
           content: JSON.stringify({
             title: article.originalTitle || article.title,
-            summary: article.originalSummary || article.summary,
+            summary: sourceTextForTranslation(article),
             source: article.sourceName,
             url: article.url,
+            summaryDepth: prompt.depth,
+            targetLines: `${prompt.target.minLines}-${prompt.target.maxLines}`,
           }),
         },
       ],
@@ -85,7 +148,7 @@ async function summarizeArticle(article, { config, policy, httpPost, log } = {})
       title: article.originalTitle || article.title,
       summary: article.originalSummary || article.summary,
       myanmarTitle: String(rewritten.myanmarTitle).trim(),
-      myanmarSummary: String(rewritten.myanmarSummary).trim(),
+      myanmarSummary: clipMyanmarSummary(rewritten.myanmarSummary),
       language: 'my',
       translationStatus: 'ok',
       rewriteAllowed: true,
@@ -111,4 +174,8 @@ module.exports = {
   skippedRewrite,
   callOpenAiRewrite,
   translationEnabled,
+  classifySummaryDepth,
+  formatMyanmarSummaryLines,
+  buildTranslationPrompt,
+  DEPTH_TARGETS,
 };

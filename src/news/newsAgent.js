@@ -4,7 +4,8 @@ const { collectFromSources } = require('./rssClient');
 const { DuplicateStore, readJsonResult } = require('./duplicateStore');
 const { RetryQueue } = require('./retryQueue');
 const { classifyArticle } = require('./classifier');
-const { summarizeArticle } = require('./summarizer');
+const { summarizeArticle, translationEnabled } = require('./summarizer');
+const { enrichArticleSummary, needsLongerSummary, needsFullerMyanmar } = require('./articleBody');
 const { qualityCheck } = require('./qualityCheck');
 const { evaluateResourceGuard } = require('./resourceGuard');
 const { publishLocalNews } = require('./newsPublisher');
@@ -145,7 +146,7 @@ function pausedTickResult({
   };
 }
 
-async function processOneArticle(raw, { config, store, retryQueue, log, httpPost }) {
+async function processOneArticle(raw, { config, store, retryQueue, log, httpPost, httpGet }) {
   const duplicate = store.findDuplicate(raw);
   if (duplicate.duplicate) {
     return { status: 'duplicate', reason: duplicate.reason, id: raw.id };
@@ -156,12 +157,15 @@ async function processOneArticle(raw, { config, store, retryQueue, log, httpPost
   }
 
   const classification = classifyArticle(raw);
-  const article = {
+  const classified = {
     ...raw,
     category: classification.category,
     notifyPush: classification.category === 'breaking' ? classification.notifyPush : false,
     classificationReason: classification.reason,
   };
+  const article = translationEnabled(config)
+    ? await enrichArticleSummary(classified, { config, httpGet, log })
+    : classified;
 
   const summary = await summarizeArticle(article, {
     config,
@@ -180,6 +184,7 @@ async function processOneArticle(raw, { config, store, retryQueue, log, httpPost
     translationStatus: summary.translationStatus,
     rewriteAllowed: summary.rewriteAllowed,
     aiCalled: summary.aiCalled,
+    summaryExpanded: summary.translationStatus === 'ok' && Boolean(article.sourceBody),
   };
 
   const quality = qualityCheck(enriched, summary);
@@ -214,6 +219,7 @@ async function translateMissingArticles({
   config,
   articleStore,
   log,
+  httpGet,
   httpPost,
   beforeOperation,
 } = {}) {
@@ -230,7 +236,18 @@ async function translateMissingArticles({
   }
 
   const pending = (articleStore.articles || [])
-    .filter((article) => needsMyanmarTranslation(article, translationState.translations))
+    .filter((article) => {
+      if (translationState.translations?.[article.id]?.myanmarTitle && translationState.translations?.[article.id]?.myanmarSummary) {
+        return false;
+      }
+      return (
+        needsMyanmarTranslation(article, translationState.translations) ||
+        needsFullerMyanmar(article, config.minFullSummaryLength) ||
+        (!article.summaryExpanded &&
+          Boolean(String(article.myanmarTitle || '').trim()) &&
+          needsLongerSummary(article, config.minFullSummaryLength))
+      );
+    })
     .slice(0, config.maxTranslationsPerRun);
 
   let translated = 0;
@@ -242,24 +259,36 @@ async function translateMissingArticles({
       }
     }
 
-    const summary = await summarizeArticle(article, {
+    const sourced = await enrichArticleSummary(article, { config, httpGet, log });
+    const alreadyTranslated = !needsMyanmarTranslation(sourced, translationState.translations);
+    const rssSummary = String(sourced.originalSummary || sourced.summary || '').trim();
+    const sourceBody = String(sourced.sourceBody || '').trim();
+    const bodyReady = sourceBody.length >= rssSummary.length + 80;
+    if (alreadyTranslated && !bodyReady) {
+      if (sourced.bodyExtracted) {
+        articleStore.upsertMany([{ ...sourced, summaryExpanded: true }]);
+      }
+      continue;
+    }
+    const summary = await summarizeArticle(sourced, {
       config,
-      policy: config.sourcePolicies[article.source],
+      policy: config.sourcePolicies[sourced.source],
       httpPost,
       log,
     });
     if (summary.translationStatus !== 'ok') continue;
 
     const enriched = {
-      ...article,
-      title: article.originalTitle || article.title,
-      summary: article.originalSummary || article.summary,
+      ...sourced,
+      title: sourced.originalTitle || sourced.title,
+      summary: sourced.originalSummary || sourced.summary,
       myanmarTitle: summary.myanmarTitle,
       myanmarSummary: summary.myanmarSummary,
       language: 'my',
       translationStatus: 'ok',
       rewriteAllowed: true,
       aiCalled: true,
+      summaryExpanded: Boolean(sourced.sourceBody) || Boolean(sourced.bodyExtracted),
     };
     const quality = qualityCheck(enriched, summary);
     if (!quality.ok) {
@@ -415,6 +444,7 @@ async function runNewsTickLocked({
       config,
       articleStore,
       log,
+      httpGet,
       httpPost,
       beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
     });
@@ -564,6 +594,7 @@ async function runNewsTickLocked({
         retryQueue,
         log,
         httpPost,
+        httpGet,
       });
       if (result.status === 'stored') stored.push(result.article);
     } catch (err) {
@@ -591,6 +622,7 @@ async function runNewsTickLocked({
     config,
     articleStore,
     log,
+    httpGet,
     httpPost,
     beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
   });
@@ -791,7 +823,9 @@ function rebuildPublicFeedIfNeeded({
     if (!storedTitle || !storedSummary) return false;
     return (
       storedTitle !== String(published.myanmarTitle || '').trim() ||
-      storedSummary !== String(published.myanmarSummary || '').trim()
+      storedSummary !== String(published.myanmarSummary || '').trim() ||
+      String(article.originalSummary || article.summary || '').trim() !==
+        String(published.originalSummary || published.summary || '').trim()
     );
   });
   const shouldRewrite =

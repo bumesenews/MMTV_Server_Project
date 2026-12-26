@@ -15,7 +15,7 @@ module.exports = {
         NEWS_PEAK_START_HOUR: '16',
         NEWS_PEAK_END_HOUR: '6',
         NEWS_HTTP_TIMEOUT_MS: '15000',
-        NEWS_AI_TIMEOUT_MS: '30000',
+        NEWS_AI_TIMEOUT_MS: '60000',
         NEWS_MAX_ARTICLES_PER_RUN: '3',
         NEWS_RETENTION_DAYS: '3',
         NEWS_MIN_FREE_RAM_MB: '120',
