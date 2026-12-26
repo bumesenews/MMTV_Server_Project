@@ -2,6 +2,10 @@
  * Stream validation tests (PART 3).
  * Run: node scripts/testStreamValidation.js
  */
+const { logger } = require('../src/utils/logger');
+logger.silent = true;
+for (const transport of logger.transports || []) transport.silent = true;
+
 const { DateTime } = require('luxon');
 const {
   mergePlaybackHeaders,
@@ -734,11 +738,16 @@ async function run() {
   {
     const validator = new StreamValidator();
     const url = 'https://live2.livefeedtextbox.com/live/channel22.m3u8';
+    const playbackHeaders = {
+      'User-Agent': PLAYBACK_UA_MOBILE,
+      Referer: 'https://soco.textliveupdaterz.com/',
+      Origin: 'https://soco.textliveupdaterz.com',
+    };
     const ranked = validator.dedupeAndRank([
-      { source: 'socolive', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' } },
-      { source: 'cakhia', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' } },
-      { source: 'xoilac', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' } },
-      { source: 'socolive', url, quality: 'Link 2', active: true, validation: { ok: true, playlistHash: 'abc' } },
+      { source: 'socolive', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
+      { source: 'cakhia', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
+      { source: 'xoilac', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
+      { source: 'socolive', url, quality: 'Link 2', active: true, validation: { ok: true, playlistHash: 'abc' }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
     ]);
     const sources = ranked.map((s) => s.source).sort();
     assert('three sources kept', ranked.length === 3, `got ${ranked.length}`);
@@ -791,10 +800,16 @@ async function run() {
         matchUrlSearch,
       },
     ]);
-    assert('Flutter streamCount is 3', payload.matches[0].streamCount === 3);
     assert(
-      'Flutter names include source',
-      payload.matches[0].streams.every((s) => String(s.name).includes(s.source.charAt(0).toUpperCase() + s.source.slice(1)))
+      'Flutter keeps one unique LINK 1 button',
+      payload.matches[0].streamCount === 1,
+      `got ${payload.matches[0].streamCount}`
+    );
+    assert(
+      'Flutter published stream keeps source identity',
+      payload.matches[0].streams.length === 1 &&
+        Boolean(payload.matches[0].streams[0].source) &&
+        String(payload.matches[0].streams[0].name).toUpperCase() === 'LINK 1'
     );
 
     const collapsed = generateFlutterJson([
@@ -808,7 +823,7 @@ async function run() {
         kickoff: DateTime.now().setZone(ZONE).toISO(),
         status: 'LIVE',
         streams: [
-          { source: 'socolive', url, quality: 'Link 1', active: true, validation: { ok: true } },
+          { source: 'socolive', url, quality: 'Link 1', active: true, validation: { ok: true }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
         ],
         sourcePages: pages,
         matchUrlSearch,
@@ -823,8 +838,9 @@ async function run() {
       },
     ]);
     assert(
-      'collapsed match still publishes 3 Flutter links',
-      collapsed.matches[0].streamCount === 3,
+      'collapsed match publishes only the saved stream',
+      collapsed.matches[0].streamCount === 1 &&
+        collapsed.matches[0].streams[0].source === 'socolive',
       `got ${collapsed.matches[0].streamCount}`
     );
   }
@@ -943,6 +959,11 @@ async function run() {
     const delivered = toPublicMatch(match);
     assert('delivery hasStreams counts the 403 stream', delivered.hasStreams === true && delivered.streamCount === 2);
     assert('delivery JSON keeps the 403 URL', delivered.streams.some((s) => s.url === url));
+    assert(
+      'delivery JSON keeps the HTTP 403 marker',
+      delivered.streams.find((s) => s.url === url)?.validationStatus === 'HTTP_403' &&
+        delivered.streams.find((s) => s.url === url)?.validationReason === 'HTTP_403'
+    );
     assert('delivery JSON keeps the manual URL', delivered.streams.some((s) => s.source === 'manual' && s.url === manual.url));
     assert(
       'delivery JSON keeps 403 headers',

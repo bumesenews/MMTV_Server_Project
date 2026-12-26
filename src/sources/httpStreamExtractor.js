@@ -4,7 +4,12 @@ const https = require('https');
 const axios = require('axios');
 const { load } = require('cheerio');
 const { logger, logEvent, events } = require('../utils/logger');
-const { DEFAULT_UA, runExclusivePuppeteerTask, gotoMatchPage } = require('../browser/puppeteerManager');
+const {
+  DEFAULT_UA,
+  runExclusivePuppeteerTask,
+  recoverHungExclusiveTask,
+  gotoMatchPage,
+} = require('../browser/puppeteerManager');
 const {
   mergePlaybackHeaders,
   playbackHeadersForClient,
@@ -12,7 +17,17 @@ const {
   inferPlayerReferer,
   mergeCookieHeaders,
   normalizeCookieHeader,
+  streamsHaveRequiredPlaybackHeaders,
+  reuseSavedPlaybackHeaders,
 } = require('../utils/streamHeaders');
+const {
+  headerCaptureTimeoutMs,
+  streamExtractTimeoutMs,
+  readAvailableMemoryMb,
+  chromeMemoryDecision,
+  withTimeout,
+  settleTimedOutWork,
+} = require('../utils/chromeGuard');
 const {
   extractStreamsFromPage,
   finalizeBrowserPlayback,
@@ -847,6 +862,8 @@ async function extractStreamsAxiosThenPuppeteer({
   skipServerNames = [],
   nameFirst = false,
   capturePlaybackHeaders = false,
+  savedStreams = [],
+  axiosExtract = null,
 }) {
   logEvent(events.SCRAPER_START, `${sourceName} stream extract start`, {
     source: sourceName,
@@ -859,9 +876,12 @@ async function extractStreamsAxiosThenPuppeteer({
   const puppeteerExtract = browser
     ? async () =>
         runExclusivePuppeteerTask(async () => {
+          const navStarted = Date.now();
           logger.info(`${sourceName} opening match page for m3u8 headers`, {
             source: sourceName,
             url: matchPageUrl,
+            freeMb: readAvailableMemoryMb(),
+            reason: capturePlaybackHeaders ? 'header_capture' : 'stream_missing',
           });
           const extraPatterns =
             typeof getM3u8Patterns === 'function'
@@ -891,6 +911,10 @@ async function extractStreamsAxiosThenPuppeteer({
               timeout: playerWait.navigationTimeoutMs,
               playerWaitUntil: playerWait.playerWaitUntil,
               playerWaitTimeoutMs: playerWait.playerWaitTimeoutMs,
+            });
+            logger.info(`${sourceName} match page navigation finished`, {
+              source: sourceName,
+              durationMs: Date.now() - navStarted,
             });
             if (puppeteerSettleMs > 0) await sleep(puppeteerSettleMs);
             const liveMatchUrl = (typeof page.url === 'function' && page.url()) || matchPageUrl;
@@ -932,31 +956,133 @@ async function extractStreamsAxiosThenPuppeteer({
             throw err;
           } finally {
             await browser.safeClosePage(page);
+            logger.info(`${sourceName} Chrome page closed`, {
+              source: sourceName,
+              openPages: browser.openPages,
+            });
           }
-        })
+        }, browser, 'extract')
     : null;
+
+  const closePagesAfterTimeout = async () => {
+    if (!browser || typeof browser.closeOpenPages !== 'function') return;
+    await browser.closeOpenPages({ owner: 'extract' }).catch(() => {});
+  };
+
+  const timeoutOptions = { playerWait, settleMs: puppeteerSettleMs };
+  const boundedPuppeteerExtract =
+    typeof puppeteerExtract === 'function'
+      ? async (timeoutMs, code) => {
+          const task = puppeteerExtract();
+          try {
+            return await withTimeout(task, timeoutMs, code);
+          } catch (err) {
+            logger.warn(`${sourceName} Chrome extraction stopped`, {
+              source: sourceName,
+              reason: err.code || err.message,
+              timeoutMs,
+            });
+            const released = await settleTimedOutWork(task, {
+              cleanup: closePagesAfterTimeout,
+              settleMs: 10000,
+              onStuck: async () => {
+                if (!browser) return;
+                const canRetire =
+                  typeof browser.canRetireBrowser === 'function'
+                    ? browser.canRetireBrowser()
+                    : typeof browser.canCloseBrowser === 'function'
+                      ? browser.canCloseBrowser()
+                      : true;
+                if (!canRetire) {
+                  logger.warn(`${sourceName} skip Chrome close — another owner still holds the browser`, {
+                    source: sourceName,
+                  });
+                  await closePagesAfterTimeout();
+                  return;
+                }
+                if (typeof browser.close === 'function') {
+                  logger.warn(`${sourceName} closing Chrome after stuck extraction cleanup`, {
+                    source: sourceName,
+                  });
+                  await browser.close({ force: true, retire: true });
+                }
+              },
+            });
+            let recovered = released;
+            if (!released) {
+              const recovery = await recoverHungExclusiveTask(browser, task, { settleMs: 10000 });
+              recovered = Boolean(recovery.recovered);
+              logger.warn(`${sourceName} Chrome queue recovery after hung extraction`, {
+                source: sourceName,
+                recovered,
+                retired: recovery.retired,
+                abandoned: recovery.abandoned,
+                blocked: recovery.blocked,
+              });
+            }
+            logger.info(`${sourceName} Chrome extraction cleanup finished`, {
+              source: sourceName,
+              released: recovered,
+              openPages: browser?.openPages,
+            });
+            throw err;
+          }
+        }
+      : null;
 
   const result = await runAxiosThenPuppeteer({
     shouldAbort,
     validate: validateStreams,
     axiosExtract: async () => {
-      const axiosStreams = await extractStreamsViaAxios({
-        matchPageUrl,
-        sourceName,
-        config,
-        skipServerNames,
-        nameFirst,
-        validateStreams,
-      });
+      const axiosStreams =
+        typeof axiosExtract === 'function'
+          ? await axiosExtract()
+          : await extractStreamsViaAxios({
+              matchPageUrl,
+              sourceName,
+              config,
+              skipServerNames,
+              nameFirst,
+              validateStreams,
+            });
       if (!axiosStreams.length) {
         logger.info(`${sourceName} axios found no streams — falling back to puppeteer`, {
           source: sourceName,
           url: matchPageUrl,
         });
+      } else {
+        logger.info(`${sourceName} axios stream candidates found`, {
+          source: sourceName,
+          count: axiosStreams.length,
+        });
       }
       return axiosStreams;
     },
-    puppeteerExtract,
+    puppeteerExtract: boundedPuppeteerExtract
+      ? async () => {
+          const memory = chromeMemoryDecision({ optional: false });
+          logger.info(`${sourceName} Chrome extract memory check`, {
+            source: sourceName,
+            freeMb: memory.freeMb,
+            minFreeMb: memory.minFreeMb,
+          });
+          if (!memory.ok) {
+            const err = new Error('CHROME_DEFERRED_LOW_MEMORY');
+            err.code = 'CHROME_DEFERRED_LOW_MEMORY';
+            logger.warn(`${sourceName} Chrome extract deferred`, {
+              source: sourceName,
+              reason: 'low_memory',
+              freeMb: memory.freeMb,
+              minFreeMb: memory.minFreeMb,
+            });
+            throw err;
+          }
+          return boundedPuppeteerExtract(
+            streamExtractTimeoutMs(timeoutOptions),
+            'STREAM_EXTRACT_TIMEOUT'
+          );
+        }
+      : null,
   });
 
   if (result.aborted) {
@@ -972,22 +1098,85 @@ async function extractStreamsAxiosThenPuppeteer({
     browser &&
     result.method === 'axios' &&
     result.streams.length &&
-    typeof puppeteerExtract === 'function'
+    typeof boundedPuppeteerExtract === 'function'
   ) {
+    logger.info(`${sourceName} axios validation success`, {
+      source: sourceName,
+      count: result.streams.length,
+      method: 'axios',
+    });
+    const prepared = reuseSavedPlaybackHeaders(result.streams, savedStreams);
+    if (streamsHaveRequiredPlaybackHeaders(prepared)) {
+      logger.info(`${sourceName} Chrome header capture skipped`, {
+        source: sourceName,
+        reason: 'validated_stream_headers_ready',
+        freeMb: readAvailableMemoryMb(),
+      });
+      return prepared;
+    }
+    const markPending = (rows) => {
+      const deferred = (rows || []).map((stream) => ({ ...stream, headersPending: true }));
+      deferred.headersPending = true;
+      return deferred;
+    };
+    if (typeof shouldAbort === 'function' && shouldAbort()) {
+      logger.info(`${sourceName} Chrome header capture skipped`, {
+        source: sourceName,
+        reason: 'extract_aborted',
+      });
+      return markPending(prepared);
+    }
+    const memory = chromeMemoryDecision({ optional: true });
+    if (!memory.ok) {
+      logger.warn(`${sourceName} Chrome header capture deferred`, {
+        source: sourceName,
+        reason: 'low_memory',
+        freeMb: memory.freeMb,
+        minFreeMb: memory.minFreeMb,
+      });
+      return markPending(prepared);
+    }
+    logger.info(`${sourceName} Chrome header capture started`, {
+      source: sourceName,
+      reason: 'required_headers_missing',
+      freeMb: memory.freeMb,
+    });
     try {
-      const browserStreams = await puppeteerExtract();
+      const headerTimeoutMs = headerCaptureTimeoutMs(timeoutOptions);
+      logger.info(`${sourceName} Chrome header capture budget`, {
+        source: sourceName,
+        timeoutMs: headerTimeoutMs,
+      });
+      const browserStreams = await boundedPuppeteerExtract(
+        headerTimeoutMs,
+        'HEADER_CAPTURE_TIMEOUT'
+      );
       const merged = applyPlaybackCookie(
-        mergeBrowserPlaybackStreams(result.streams, browserStreams),
+        mergeBrowserPlaybackStreams(prepared, browserStreams),
         browserStreams?.playbackCookie
       );
-      if (merged.length) return merged;
+      if (merged.length && streamsHaveRequiredPlaybackHeaders(merged)) {
+        logger.info(`${sourceName} Chrome header capture completed`, {
+          source: sourceName,
+          count: merged.length,
+        });
+        return merged;
+      }
+      if (merged.length) {
+        logger.warn(`${sourceName} Chrome header capture completed without required headers`, {
+          source: sourceName,
+          count: merged.length,
+        });
+        return markPending(merged);
+      }
     } catch (err) {
       logger.warn(`${sourceName} playback header capture failed`, {
         source: sourceName,
         url: matchPageUrl,
-        error: err.message,
+        error: err.code || err.message,
       });
     }
+    return markPending(prepared);
   }
 
   if (result.method === 'axios' && result.streams.length) {
@@ -998,6 +1187,13 @@ async function extractStreamsAxiosThenPuppeteer({
       puppeteerLaunched: false,
     });
     return result.streams;
+  }
+
+  if (result.method !== 'axios' && !result.streams.length) {
+    logger.info(`${sourceName} axios validation failure`, {
+      source: sourceName,
+      method: result.method || 'none',
+    });
   }
 
   if (!browser && !result.puppeteerLaunched) {

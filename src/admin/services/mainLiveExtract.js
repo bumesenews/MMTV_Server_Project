@@ -2,17 +2,19 @@ const { StreamValidator } = require('../../services/streamValidator');
 const { flutterStreamName } = require('../../services/jsonGenerator');
 const { GenericStreamingSource } = require('../../sources/genericStreamingSource');
 const {
-  mergePlaybackHeaders,
   playbackHeadersForClient,
-  fillOriginFromReferer,
-  pickPlaybackHeaders,
-  mergeCookieHeaders,
+  rawMainLivePlaybackHeaders,
+  rawMainLiveHeadersReady,
 } = require('../../utils/streamHeaders');
 const {
   isKeptAfterValidation,
   normalizeValidationReason,
   normalizeExtractError,
 } = require('../../utils/streamExtractPolicy');
+const {
+  isFlutterPublishableStream,
+  isGenuineHttp403PlaybackStream,
+} = require('../../utils/streamHeaders');
 const { logger } = require('../../utils/logger');
 const {
   looksLikeM3u8,
@@ -23,40 +25,14 @@ const {
   needsMainLiveExtract,
 } = require('./mainLiveExtractPolicy');
 
-/**
- * Same header shape as matches.json streams: User-Agent, Referer, Origin, Cookie.
- * Browser-captured values win when present; source playbackHeaders fill gaps
- * (especially Cookie) so MainLive does not publish cookie-less CDN playlists.
- */
-function capturedPlaybackHeaders(raw) {
-  const fromStream =
-    raw?.streamHeaders && typeof raw.streamHeaders === 'object' ? raw.streamHeaders : {};
-  const fromHeaders = raw?.headers && typeof raw.headers === 'object' ? raw.headers : {};
-  const incoming = { ...fromStream, ...fromHeaders };
-  const cookie = mergeCookieHeaders(
-    mergeCookieHeaders(fromHeaders.Cookie || fromHeaders.cookie, fromStream.Cookie || fromStream.cookie),
-    raw?.playbackCookie
-  );
-  if (cookie) incoming.Cookie = cookie;
-  return incoming;
-}
-
 function mapExtractedStream(raw, { sourceName, matchUrl, sourceConfig }) {
-  const incoming = capturedPlaybackHeaders(raw);
-  const baseline = mergePlaybackHeaders({
-    streamHeaders: incoming,
-    sourceConfig,
-    matchPageUrl: matchUrl,
-    streamUrl: raw.url,
-  });
-  const preferred = raw.keepPlaybackHeaders
-    ? { ...baseline, ...pickPlaybackHeaders(incoming) }
-    : baseline;
-  const cookie = mergeCookieHeaders(incoming.Cookie || incoming.cookie, preferred.Cookie || preferred.cookie);
-  if (cookie) preferred.Cookie = cookie;
-  const headers = playbackHeadersForClient(fillOriginFromReferer(preferred));
+  // Map captured headers and explicit source playback headers only.
+  // Fallback Referer, Origin, and User-Agent values are not publish proof.
+  const headers = playbackHeadersForClient(
+    rawMainLivePlaybackHeaders(raw, { ...(sourceConfig || {}), name: sourceConfig?.name || sourceName })
+  );
   const name = flutterStreamName({ ...raw, source: sourceName });
-  return {
+  const mapped = {
     source: sourceName,
     type: String(raw.type || 'm3u8').trim() || 'm3u8',
     quality: name,
@@ -67,12 +43,35 @@ function mapExtractedStream(raw, { sourceName, matchUrl, sourceConfig }) {
     active: raw.active !== false,
     extractionMethod: raw.extractionMethod || null,
   };
+  // Keep a genuine validator HTTP 403. Do not promote HTTP 401 or a bare marker string.
+  if (isGenuineHttp403PlaybackStream({ ...raw, source: raw?.source || sourceName })) {
+    mapped.validation = {
+      ok: false,
+      state: 'HTTP_403',
+      reason: 'HTTP_403',
+      statusCode: raw?.validation?.statusCode ?? 403,
+    };
+    mapped.validationStatus = 'HTTP_403';
+    mapped.validationReason = 'HTTP_403';
+  }
+  return mapped;
 }
 
 /**
  * Pull validated m3u8s from an admin-entered streaming match page.
  */
-async function extractMainLiveStreams({ pipeline, matchUrl, sourceName } = {}) {
+function savedStreamsForPage(streams, pageUrl) {
+  const page = String(pageUrl || '').trim();
+  return (Array.isArray(streams) ? streams : []).filter((stream) => {
+    if (!stream?.url || stream.headersPending) return false;
+    const savedPage = String(stream.pageUrl || stream.matchPageUrl || '').trim();
+    if (!page) return true;
+    if (!savedPage) return false;
+    return savedPage === page;
+  });
+}
+
+async function extractMainLiveStreams({ pipeline, matchUrl, sourceName, savedStreams = [] } = {}) {
   const url = String(matchUrl || '').trim();
   if (!url) {
     return { ok: false, error: 'Match URL is required', source: sourceName || null, streams: [] };
@@ -137,6 +136,7 @@ async function extractMainLiveStreams({ pipeline, matchUrl, sourceName } = {}) {
     streams = await source.extractStreams(url, {
       validateStreams,
       capturePlaybackHeaders: true,
+      savedStreams: savedStreamsForPage(savedStreams, url),
     });
     if (
       streams?.length &&
@@ -144,39 +144,85 @@ async function extractMainLiveStreams({ pipeline, matchUrl, sourceName } = {}) {
     ) {
       streams = await validateStreams(streams);
     }
-    streams = (streams || []).filter((s) => isKeptAfterValidation(s));
-    streams = validator.dedupeAndRank(streams);
-    if (!streams.length) {
+    const pending = (streams || []).some((stream) => stream?.headersPending);
+    streams = (streams || []).filter((s) => isKeptAfterValidation(s) && !s.headersPending);
+    // Judge raw captured headers before mapping can add any fallback values.
+    const rawReady = streams.filter((stream) =>
+      rawMainLiveHeadersReady(
+        { ...stream, source: stream?.source || source.name },
+        source.config || {}
+      )
+    );
+    const rawHeaderRejected = rawReady.length !== streams.length;
+    streams = validator.dedupeAndRank(rawReady);
+    if (pending || (rawHeaderRejected && !streams.length)) {
+      error = 'HEADER_CAPTURE_DEFERRED';
+      streams = [];
+    } else if (!streams.length) {
       error = lastValidationReason || 'NOT_FOUND';
     }
   } catch (err) {
-    error = normalizeExtractError(err) || err.message || 'EXTRACT_FAILED';
+    const deferred = err?.code === 'CHROME_DEFERRED_LOW_MEMORY';
+    error = deferred
+      ? 'CHROME_DEFERRED_LOW_MEMORY'
+      : normalizeExtractError(err) || err.message || 'EXTRACT_FAILED';
     logger.warn('MainLive match URL extract failed', {
       url,
       source: source.name,
       error: err.message,
+      deferred,
     });
+    return {
+      ok: false,
+      source: source.name,
+      streams: [],
+      error,
+      deferred,
+      preserveExisting: true,
+    };
   }
 
-  const mapped = streams.map((s) =>
-    mapExtractedStream(s, {
-      sourceName: source.name,
-      matchUrl: url,
-      sourceConfig: source.config || {},
-    })
-  );
+  const mapped = streams
+    .map((s) =>
+      mapExtractedStream(s, {
+        sourceName: source.name,
+        matchUrl: url,
+        sourceConfig: source.config || {},
+      })
+    )
+    .filter((stream) => isFlutterPublishableStream(stream, source.config || {}));
 
   return {
     ok: mapped.length > 0,
     source: source.name,
     streams: mapped,
-    error: mapped.length ? null : error,
+    error: mapped.length ? null : error || 'HEADER_CAPTURE_DEFERRED',
+    preserveExisting: mapped.length === 0,
+  };
+}
+
+function queueMainLiveExtract(ctx, matchId, due, reason) {
+  if (ctx.pipeline) {
+    ctx.pipeline._pendingMainLiveExtract = true;
+    ctx.pipeline._pendingMainLiveForce = true;
+  }
+  const match = ctx.mainLive.markExtractStatus(matchId, {
+    status: 'SEARCHING',
+    error: null,
+    queued: true,
+  });
+  return {
+    match,
+    extraction: { queued: true, reason, urls: due.map((item) => item.entry.url) },
+    published: null,
   };
 }
 
 /**
  * Save is already done. Extract m3u8 and republish mainlive.json when found.
- * If the matches pipeline owns Chromium, queue for the next drain.
+ * MainLive takes the shared heavy-job lock and Chrome hold first. If Matches,
+ * Highlights, Results, News, Playback, or another MainLive extract owns that
+ * slot, queue for the next drain. pipeline.running alone is not the gate.
  */
 async function extractAndPublishMainLive(ctx, matchId, { actor = 'admin', force = true } = {}) {
   const current = ctx.mainLive.get(matchId);
@@ -210,24 +256,13 @@ async function extractAndPublishMainLive(ctx, matchId, { actor = 'admin', force 
     };
   }
 
-  if (ctx.pipeline?.running) {
-    ctx.pipeline._pendingMainLiveExtract = true;
-    const match = ctx.mainLive.markExtractStatus(matchId, {
-      status: 'SEARCHING',
-      error: null,
-      queued: true,
-    });
-    return {
-      match,
-      extraction: { queued: true, reason: 'pipeline_busy', urls: due.map((item) => item.entry.url) },
-      published: null,
-    };
+  const pipeline = ctx.pipeline;
+  if (typeof pipeline?._mainLiveExtractBlocked === 'function' && pipeline._mainLiveExtractBlocked()) {
+    const reason = pipeline.running ? 'pipeline_busy' : 'heavy_job_running';
+    return queueMainLiveExtract(ctx, matchId, due, reason);
   }
 
-  if (typeof ctx.pipeline?._beginMainLiveExtract === 'function') {
-    ctx.pipeline._beginMainLiveExtract();
-  }
-  try {
+  const runExtract = async () => {
     let match = current;
     const results = [];
     for (const item of due) {
@@ -236,6 +271,7 @@ async function extractAndPublishMainLive(ctx, matchId, { actor = 'admin', force 
         pipeline: ctx.pipeline,
         matchUrl: item.entry.url,
         sourceName: item.entry.source,
+        savedStreams: savedStreamsForPage(match.streams || current.streams || [], item.entry.url),
       });
       extraction.matchUrl = item.entry.url;
       match = ctx.mainLive.applyExtractResult(matchId, extraction);
@@ -249,9 +285,24 @@ async function extractAndPublishMainLive(ctx, matchId, { actor = 'admin', force 
       error: results.every((item) => item.ok) ? null : results.find((item) => !item.ok)?.error || null,
     };
     return { match, extraction, published };
+  };
+
+  if (typeof pipeline?._withMainLiveOwnership === 'function') {
+    const owned = await pipeline._withMainLiveOwnership(runExtract, { allowMatchesOwner: false });
+    if (owned?.queued) {
+      return queueMainLiveExtract(ctx, matchId, due, owned.reason || 'heavy_job_running');
+    }
+    return owned;
+  }
+
+  if (typeof pipeline?._beginMainLiveExtract === 'function') {
+    pipeline._beginMainLiveExtract();
+  }
+  try {
+    return await runExtract();
   } finally {
-    if (typeof ctx.pipeline?._endMainLiveExtract === 'function') {
-      ctx.pipeline._endMainLiveExtract();
+    if (typeof pipeline?._endMainLiveExtract === 'function') {
+      pipeline._endMainLiveExtract();
     }
   }
 }
@@ -264,6 +315,7 @@ module.exports = {
   matchUrlEntries,
   needsMainLiveExtract,
   mapExtractedStream,
+  savedStreamsForPage,
   extractMainLiveStreams,
   extractAndPublishMainLive,
 };

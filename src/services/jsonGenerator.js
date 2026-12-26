@@ -16,7 +16,74 @@ const {
   sanitizeSourcePages,
 } = require('../utils/matchUrlDiscovery');
 const { finalizeStreamList, isManualStream } = require('../utils/streamCloneCleanup');
-const { fillOriginFromReferer } = require('../utils/streamHeaders');
+const fs = require('fs');
+const path = require('path');
+const {
+  fillOriginFromReferer,
+  isFlutterPublishableStream,
+  sourceConfigMap,
+  sourceConfigForStream,
+  http403PublicFields,
+} = require('../utils/streamHeaders');
+
+let cachedLocalSourceConfigs = null;
+
+function loadLocalSourceConfigs() {
+  if (cachedLocalSourceConfigs) return cachedLocalSourceConfigs;
+  try {
+    const file = path.resolve(process.cwd(), process.env.LOCAL_CONFIG_DIR || './config', 'sources.json');
+    cachedLocalSourceConfigs = sourceConfigMap(JSON.parse(fs.readFileSync(file, 'utf8')));
+  } catch {
+    cachedLocalSourceConfigs = {};
+  }
+  return cachedLocalSourceConfigs;
+}
+
+function publishSourceConfigs(meta = {}) {
+  if (meta?.sourceConfigs) return sourceConfigMap(meta.sourceConfigs);
+  if (meta?.sourcesDoc) return sourceConfigMap(meta.sourcesDoc);
+  return loadLocalSourceConfigs();
+}
+
+function withoutPendingStreams(streams, sourceConfigs = {}) {
+  return (streams || []).filter((stream) =>
+    isFlutterPublishableStream(stream, sourceConfigForStream(stream, sourceConfigs))
+  );
+}
+
+function publishableTopLevelStream(match, flutterStreams, sourceConfigs = {}) {
+  const url = String(match?.streamUrl || '').trim();
+  if (!url) return null;
+  const listed = (match?.streams || []).find((stream) => String(stream?.url || '').trim() === url);
+  const candidate = listed || {
+    url,
+    source: match.matchUrlSource || match.source || flutterStreams?.[0]?.source,
+    headers: match.streamHeaders,
+    streamHeaders: match.streamHeaders,
+    headersPending: match.headersPending,
+    cookieRequired: match.cookieRequired,
+    manualId: match.manualId,
+    validation: match.validation,
+    validationStatus: match.validationStatus,
+    validationReason: match.validationReason,
+  };
+  if (!isFlutterPublishableStream(candidate, sourceConfigForStream(candidate, sourceConfigs))) return null;
+  return candidate;
+}
+
+function publicStreamSearch(streamSearch) {
+  if (!streamSearch || typeof streamSearch !== 'object') return streamSearch;
+  const sources = {};
+  for (const [name, state] of Object.entries(streamSearch.sources || {})) {
+    if (!state || typeof state !== 'object') {
+      sources[name] = state;
+      continue;
+    }
+    const { pendingStreams, ...rest } = state;
+    sources[name] = rest;
+  }
+  return { ...streamSearch, sources };
+}
 const { selectUniqueNamedStreams } = require('../utils/streamServerName');
 
 const STREAM_SOURCE_LABELS = {
@@ -98,8 +165,8 @@ function sourceAllowsPublishedStream(match, sourceName) {
 }
 
 /** Keep real streams only. Never copy streams[0] onto other AVAILABLE sources. */
-function expandStreamsForAvailableSources(match) {
-  const real = [...(match?.streams || [])].filter(
+function expandStreamsForAvailableSources(match, sourceConfigs = {}) {
+  const real = withoutPendingStreams(match?.streams, sourceConfigs).filter(
     (s) => s && String(s.url || '').trim() && !isGenericHdStream(s)
   );
   return selectUniqueNamedStreams(finalizeStreamList(real, match));
@@ -121,12 +188,18 @@ function streamUrlAlreadyRepresented(url, flutterStreams) {
 }
 
 /** Top-level streamUrl must appear in streams[] so the player feed is not empty. */
-function ensureStreamUrlInList(match, flutterStreams) {
+function ensureStreamUrlInList(match, flutterStreams, sourceConfigs = {}) {
   const url = String(match?.streamUrl || '').trim();
   if (!url || streamUrlAlreadyRepresented(url, flutterStreams)) return flutterStreams;
-  const headers = flutterPlaybackHeaders(match.streamHeaders);
-  const source = String(match.matchUrlSource || match.source || flutterStreams[0]?.source || '').trim();
-  const extracted = flutterStreams[0] || { source, quality: 'HD' };
+  if (!publishableTopLevelStream(match, flutterStreams, sourceConfigs)) return flutterStreams;
+  const listedTop = publishableTopLevelStream(match, flutterStreams, sourceConfigs);
+  const headers = flutterPlaybackHeaders(
+    listedTop?.streamHeaders || listedTop?.headers || match.streamHeaders
+  );
+  const source = String(
+    listedTop?.source || match.matchUrlSource || match.source || flutterStreams[0]?.source || ''
+  ).trim();
+  const extracted = listedTop || flutterStreams[0] || { source, quality: 'HD' };
   return [
     {
       source: source || undefined,
@@ -138,6 +211,8 @@ function ensureStreamUrlInList(match, flutterStreams) {
       streamHeaders: headers,
       active: true,
       checkedAt: match.lastAttemptAt || null,
+      ...(http403PublicFields(listedTop) || {}),
+      ...(listedTop?.manualId ? { manualId: listedTop.manualId } : {}),
     },
     ...flutterStreams,
   ];
@@ -163,13 +238,15 @@ function flutterPlaybackHeaders(raw) {
  * Includes live matches and highlights.
  */
 function generateFlutterJson(matches, meta = {}, extras = {}) {
+  const sourceConfigs = publishSourceConfigs(meta);
   const cleanedMatches = (matches || []).map((raw) => {
     // Status from kickoff windows (Scheduled / PREPARING_STREAM / LIVE / END)
     const m = enrichMatchState(raw);
+    const ended = String(m.status || '') === 'END';
     const streamStatus =
       m.streamStatus ||
       aggregateStreamStatus(m.streamSearch, {
-        hasValidatedStream: (m.streams || []).some((s) => isValidatedStream(s)),
+        hasValidatedStream: withoutPendingStreams(m.streams, sourceConfigs).some((s) => isValidatedStream(s)),
         stopped: Boolean(m.streamSearch?.stopped),
         mins: minutesUntilKickoff(m.kickoff),
       });
@@ -180,32 +257,27 @@ function generateFlutterJson(matches, meta = {}, extras = {}) {
             validationReason: m.validationReason || null,
           }
         : aggregateValidationFields(m, streamStatus);
-    const flutterStreams = dedupePublicStreams(
+    const flutterStreams = ended
+      ? []
+      : dedupePublicStreams(
       ensureStreamUrlInList(
         m,
-        expandStreamsForAvailableSources(m)
+        expandStreamsForAvailableSources(m, sourceConfigs)
           .filter((s) => s && s.url)
           .map((s) => ({
-          source: s.source,
-          type: s.type || 'm3u8',
-          quality: streamButtonName(s),
-          name: flutterStreamName(s),
-          url: s.url,
-          headers: flutterPlaybackHeaders(s.streamHeaders || s.headers),
-          streamHeaders: flutterPlaybackHeaders(s.streamHeaders || s.headers),
-          active: s.active !== false,
-          checkedAt: s.checkedAt || null,
-          ...(s.validation?.state || s.validation?.reason
-            ? {
-                validationStatus: s.validation.state || s.validation.reason,
-                validationReason:
-                  s.validation.ok === true
-                    ? null
-                    : s.validation.state || s.validation.reason || null,
-              }
-            : {}),
-          ...(s.manualId ? { manualId: s.manualId } : {}),
-        }))
+            source: s.source,
+            type: s.type || 'm3u8',
+            quality: streamButtonName(s),
+            name: flutterStreamName(s),
+            url: s.url,
+            headers: flutterPlaybackHeaders(s.streamHeaders || s.headers),
+            streamHeaders: flutterPlaybackHeaders(s.streamHeaders || s.headers),
+            active: s.active !== false,
+            checkedAt: s.checkedAt || null,
+            ...(http403PublicFields(s) || {}),
+            ...(s.manualId ? { manualId: s.manualId } : {}),
+          })),
+        sourceConfigs
       )
     );
     return {
@@ -243,9 +315,22 @@ function generateFlutterJson(matches, meta = {}, extras = {}) {
     matchUrlAttempts: Number(m.matchUrlAttempts) || 0,
     lastMatchUrlAttemptAt: m.lastMatchUrlAttemptAt || null,
     matchUrlSource: m.matchUrlSource || null,
-    streamUrl: m.streamUrl || firstValidatedStreamUrl(m) || null,
+    streamUrl: (() => {
+      if (ended) return null;
+      const top = publishableTopLevelStream(m, flutterStreams, sourceConfigs);
+      if (top?.url) return top.url;
+      const listed = flutterStreams.find((stream) => stream?.url);
+      return listed?.url || firstValidatedStreamUrl({ ...m, streams: withoutPendingStreams(m.streams, sourceConfigs) }, sourceConfigs) || null;
+    })(),
     streamHeaders: (() => {
-      const raw = m.streamHeaders || firstValidatedStreamHeaders(m);
+      if (ended) return null;
+      const top = publishableTopLevelStream(m, flutterStreams, sourceConfigs);
+      const raw =
+        top?.streamHeaders ||
+        top?.headers ||
+        flutterStreams[0]?.streamHeaders ||
+        flutterStreams[0]?.headers ||
+        firstValidatedStreamHeaders({ ...m, streams: withoutPendingStreams(m.streams, sourceConfigs) }, sourceConfigs);
       return raw ? flutterPlaybackHeaders(raw) : null;
     })(),
     streamStatus,
@@ -255,7 +340,7 @@ function generateFlutterJson(matches, meta = {}, extras = {}) {
     lastAttemptAt: m.lastAttemptAt || null,
     // Kickoff-relative stream-search state (Flutter-safe; optional)
     ...(m.streamSearch && typeof m.streamSearch === 'object'
-      ? { streamSearch: m.streamSearch }
+      ? { streamSearch: publicStreamSearch(m.streamSearch) }
       : {}),
     ...(m.matchUrlSearch && typeof m.matchUrlSearch === 'object'
       ? { matchUrlSearch: m.matchUrlSearch }
@@ -301,6 +386,7 @@ function generateFlutterJson(matches, meta = {}, extras = {}) {
   delete payload.meta.highlights;
   // Scraper site config belongs in config/sources.json, not the Flutter feed
   delete payload.meta.sourcesDoc;
+  delete payload.meta.sourceConfigs;
 
   payload.meta.checksum = hashPayload(sanitizeForCompare(payload));
   return payload;
@@ -314,6 +400,8 @@ const PUBLIC_STREAM_KEYS = new Set([
   'headers',
   'streamHeaders',
   'active',
+  'validationStatus',
+  'validationReason',
 ]);
 
 const PUBLIC_MATCH_KEYS = [
@@ -357,6 +445,14 @@ function toPublicStream(stream) {
   if (source) out.source = source;
   else delete out.source;
   delete out.quality;
+  const blocked = http403PublicFields(stream);
+  if (blocked) {
+    out.validationStatus = blocked.validationStatus;
+    out.validationReason = blocked.validationReason;
+  } else {
+    delete out.validationStatus;
+    delete out.validationReason;
+  }
   // Same header shape as matches.json (UA / Referer / Origin / Cookie when present).
   const rawHeaders = out.headers || out.streamHeaders || stream.headers || stream.streamHeaders;
   if (rawHeaders && typeof rawHeaders === 'object') {
@@ -374,26 +470,55 @@ function toPublicStream(stream) {
 }
 
 /** Flutter GitHub matches.json — fixture + stream only (no Match URL / admin / debug). */
-function toPublicMatch(match) {
+function toPublicMatch(match, meta = {}) {
   if (!match) return match;
+  const sourceConfigs = publishSourceConfigs(meta);
+  if (String(match.status || '') === 'END') {
+    const ended = {};
+    for (const key of PUBLIC_MATCH_KEYS) {
+      if (key === 'streams') continue;
+      if (match[key] !== undefined) ended[key] = match[key];
+    }
+    ended.streams = [];
+    ended.streamUrl = null;
+    ended.streamHeaders = null;
+    ended.hasStreams = false;
+    ended.streamCount = 0;
+    return ended;
+  }
   let streams = selectUniqueNamedStreams(
-    dedupePublicStreams(finalizeStreamList(match.streams || [], match))
+    dedupePublicStreams(finalizeStreamList(withoutPendingStreams(match.streams, sourceConfigs), match))
   );
   const out = {};
   for (const key of PUBLIC_MATCH_KEYS) {
     if (key === 'streams') continue;
     if (match[key] !== undefined) out[key] = match[key];
   }
-  if (!out.streamUrl && streams[0]) out.streamUrl = streams[0].url;
-  if (!out.streamHeaders && streams[0]) {
+  const publishableTop = publishableTopLevelStream(match, streams, sourceConfigs);
+  if (publishableTop?.url) {
+    out.streamUrl = publishableTop.url;
+    out.streamHeaders = publishableTop.streamHeaders || publishableTop.headers || out.streamHeaders || null;
+  } else if (streams[0]) {
+    out.streamUrl = streams[0].url;
     out.streamHeaders = streams[0].streamHeaders || streams[0].headers || null;
+  } else {
+    out.streamUrl = null;
+    out.streamHeaders = null;
   }
   const topUrl = String(out.streamUrl || '').trim();
-  if (topUrl && !streamUrlAlreadyRepresented(topUrl, streams)) {
+  if (topUrl && !streamUrlAlreadyRepresented(topUrl, streams) && publishableTopLevelStream({
+    ...match,
+    streamUrl: topUrl,
+    streamHeaders: out.streamHeaders,
+  }, streams, sourceConfigs)) {
     const extracted = streams[0] || {
       source: match.matchUrlSource || match.source,
       quality: 'HD',
     };
+    const listedTop =
+      publishableTop ||
+      (match.streams || []).find((stream) => String(stream?.url || '').trim() === topUrl) ||
+      streams.find((stream) => String(stream?.url || '').trim() === topUrl);
     streams = [
       {
         type: 'm3u8',
@@ -403,6 +528,7 @@ function toPublicMatch(match) {
         headers: out.streamHeaders || null,
         streamHeaders: out.streamHeaders || null,
         active: true,
+        ...(http403PublicFields(listedTop) || {}),
       },
       ...streams,
     ];
@@ -441,9 +567,9 @@ function dedupePublicStreams(streams) {
   return out;
 }
 
-function toPublicMatchesPayload(payload) {
+function toPublicMatchesPayload(payload, meta = {}) {
   if (!payload || !Array.isArray(payload.matches)) return payload;
-  const matches = payload.matches.map(toPublicMatch);
+  const matches = payload.matches.map((match) => toPublicMatch(match, meta));
   const next = {
     version: payload.version || 1,
     generatedAt: payload.generatedAt,

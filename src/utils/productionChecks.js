@@ -33,12 +33,15 @@ function assertProductionEnv(env = process.env) {
 
   if (!env.STREAM_URL_ENCRYPTION_KEY) {
     logger.warn(
-      'STREAM_URL_ENCRYPTION_KEY missing — public matches.json will publish plaintext stream URLs'
+      'STREAM_URL_ENCRYPTION_KEY missing — matches/mainlive delivery will refuse plaintext stream URLs'
     );
   }
 
-  if (!env.API_KEY && env.ENABLE_PUBLIC_JSON !== 'true') {
-    logger.warn('API_KEY missing and ENABLE_PUBLIC_JSON is not true — API routes may be open or blocked unexpectedly');
+  const apiKey = String(env.API_KEY || '').trim();
+  if (!apiKey || WEAK_SECRETS.has(apiKey)) {
+    throw new Error(
+      'Production requires a strong API_KEY (set in .env). Refusing to start with a missing or placeholder key.'
+    );
   }
 
   if (!env.PUPPETEER_EXECUTABLE_PATH) {

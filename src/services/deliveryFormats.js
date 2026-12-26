@@ -14,13 +14,13 @@ const { isDirectMediaUrl } = require('../sources/highlightMedia');
 /**
  * Scraped matches feed — matches only (no highlights nested).
  */
-function formatMatchesDelivery(matchesPayload) {
+function formatMatchesDelivery(matchesPayload, meta = {}) {
   const publicPayload = toPublicMatchesPayload({
     version: matchesPayload?.version || 1,
     generatedAt: matchesPayload?.generatedAt || nowYangon().toISO(),
     timezone: matchesPayload?.timezone || 'Asia/Yangon',
     matches: matchesPayload?.matches || [],
-  });
+  }, meta);
   return encryptPublicMatchesPayload(publicPayload);
 }
 
@@ -83,13 +83,18 @@ function formatHighlightsDelivery(highlights = [], meta = {}) {
 function buildDeliveryBundle({
   matchesPayload,
   highlights,
+  sourcesDoc = null,
+  sourceConfigs = null,
   // Match publish must not rebuild highlight.json.
   // Those files are owned by their own jobs and GitHub is often newer
   // than this server's data/delivery cache.
   includeSideFeeds = false,
 }) {
   const bundle = {
-    matches: formatMatchesDelivery(matchesPayload),
+    matches: formatMatchesDelivery(matchesPayload, {
+      sourcesDoc: sourcesDoc || undefined,
+      sourceConfigs: sourceConfigs || undefined,
+    }),
   };
   if (includeSideFeeds) {
     bundle.highlight = formatHighlightsDelivery(highlights || []);

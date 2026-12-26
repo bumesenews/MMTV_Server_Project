@@ -84,12 +84,19 @@ function extractJobKey(matchId, sourceName, attemptOrSlot) {
 function isValidatedStream(stream) {
   if (!stream?.url) return false;
   if (stream.active === false) return false;
+  if (stream.headersPending) return false;
   if (String(stream.source || '').toLowerCase() === 'manual') return true;
   return stream.validation?.ok === true;
 }
 
 function validationStateOf(stream) {
-  return String(stream?.validation?.state || stream?.validation?.reason || '')
+  return String(
+    stream?.validation?.state ||
+      stream?.validation?.reason ||
+      stream?.validationStatus ||
+      stream?.validationReason ||
+      ''
+  )
     .trim()
     .toUpperCase()
     .replace(/[\s-]+/g, '_');
@@ -99,8 +106,8 @@ function validationStateOf(stream) {
 function isHttp403BlockedStream(stream) {
   if (!stream?.url) return false;
   if (String(stream.source || '').toLowerCase() === 'manual') return false;
-  const state = validationStateOf(stream);
-  return state === 'HTTP_403' || state === '403';
+  const { isHttp403PlaybackStream } = require('./streamHeaders');
+  return isHttp403PlaybackStream(stream);
 }
 
 /**
@@ -302,24 +309,39 @@ function aggregateStreamStatus(
   return STREAM_SOURCE_STATUS.PREPARING;
 }
 
-function firstValidatedStreamUrl(match) {
-  const hit = firstClientStream(match);
+function firstValidatedStreamUrl(match, sourceConfigs) {
+  const hit = firstClientStream(match, sourceConfigs);
   return hit?.url || null;
 }
 
-function firstValidatedStreamHeaders(match) {
-  const hit = firstClientStream(match);
+function firstValidatedStreamHeaders(match, sourceConfigs) {
+  const hit = firstClientStream(match, sourceConfigs);
   if (!hit) return null;
   return hit.streamHeaders || hit.headers || null;
 }
 
-function firstClientStream(match) {
-  const validated = (match?.streams || []).find((s) => isValidatedStream(s));
+function firstClientStream(match, providedSourceConfigs) {
+  const { isFlutterPublishableStream } = require('./streamHeaders');
+  const { sourceConfigForStream, sourceConfigMap } = require('./streamHeaders');
+  let sourceConfigs = providedSourceConfigs ? sourceConfigMap(providedSourceConfigs) : {};
+  if (!providedSourceConfigs) {
+    try {
+      const fs = require('fs');
+      const path = require('path');
+      const file = path.resolve(process.cwd(), process.env.LOCAL_CONFIG_DIR || './config', 'sources.json');
+      sourceConfigs = sourceConfigMap(JSON.parse(fs.readFileSync(file, 'utf8')));
+    } catch {
+      sourceConfigs = {};
+    }
+  }
+  const publishable = (stream) =>
+    isFlutterPublishableStream(stream, sourceConfigForStream(stream, sourceConfigs));
+  const validated = (match?.streams || []).find((s) => isValidatedStream(s) && publishable(s));
   if (validated) return validated;
-  const blocked = (match?.streams || []).find((s) => isHttp403BlockedStream(s));
+  const blocked = (match?.streams || []).find((s) => isHttp403BlockedStream(s) && s?.url && !s.headersPending);
   if (blocked) return blocked;
   if (String(match?.streamStatus || '') !== STREAM_SOURCE_STATUS.AVAILABLE) return null;
-  return (match?.streams || []).find((s) => s?.url && s.active !== false) || null;
+  return (match?.streams || []).find((s) => s?.url && s.active !== false && publishable(s)) || null;
 }
 
 function latestSourceExtractState(streamSearch) {

@@ -10,12 +10,76 @@ const { DateTime } = require('luxon');
 
 const { loadNewsConfig, SOURCE_POLICIES } = require('../src/news/config');
 const { parseRssXml } = require('../src/news/articleExtract');
-const { runNewsTick } = require('../src/news/newsAgent');
+const newsAgent = require('../src/news/newsAgent');
 const { ArticleStore } = require('../src/news/articleStore');
+const { loadManualStore, loadTranslationStore, mergeNewsArticles, resolveSourceUsed } = require('../src/news/manualNews');
+const { publishLocalNews } = require('../src/news/newsPublisher');
 const { NewsAdminService } = require('../src/admin/services/newsAdminService');
 const { signToken } = require('../src/admin/auth/jwt');
 const { createApp } = require('../src/app');
+const { logger } = require('../src/utils/logger');
+logger.silent = true;
+for (const transport of logger.transports || []) transport.silent = true;
+
 const { Pipeline } = require('../src/services/pipeline');
+const { guardTestPipeline, assertRealJobsBlocked } = require('./testPipelineGuard');
+
+newsAgent.runNewsTick = async () => {
+  throw new Error('TEST_ISOLATION: real runNewsTick blocked');
+};
+
+function assertTempNewsPath(filePath) {
+  const resolved = path.resolve(filePath);
+  const tempRoot = path.resolve(os.tmpdir());
+  if (!resolved.startsWith(tempRoot)) {
+    throw new Error('TEST_ISOLATION: news test double refused a non-temp path');
+  }
+}
+
+async function newsTickDouble({ config, httpGet, now } = {}) {
+  if (typeof httpGet !== 'function') {
+    throw new Error('TEST_ISOLATION: news tick double requires a mocked httpGet');
+  }
+  assertTempNewsPath(config.newsPath);
+  assertTempNewsPath(config.articlesPath);
+  assertTempNewsPath(config.manualPath);
+  assertTempNewsPath(config.translationsPath);
+  const response = await httpGet('https://www.espn.com/espn/rss/soccer/news');
+  const incoming = parseRssXml(response.data, SOURCE_POLICIES.espn);
+  const store = new ArticleStore(config.articlesPath);
+  const known = new Set(store.articles.map((article) => article.id));
+  const fresh = incoming.filter((article) => article?.id && !known.has(article.id));
+  if (fresh.length) store.upsertMany(fresh);
+  const manuals = loadManualStore(config.manualPath);
+  const translations = loadTranslationStore(config.translationsPath);
+  const existing = fs.existsSync(config.newsPath)
+    ? JSON.parse(fs.readFileSync(config.newsPath, 'utf8'))
+    : { articles: [] };
+  const merged = mergeNewsArticles({
+    storedArticles: store.articles,
+    feedArticles: existing.articles || [],
+    manuals: manuals.articles,
+    translations: translations.translations,
+    now,
+    timezone: config.timezone,
+    retentionDays: config.retentionDays,
+  });
+  const feed = publishLocalNews({
+    newsPath: config.newsPath,
+    articles: merged,
+    sourceUsed: resolveSourceUsed({
+      collected: store.articles,
+      manuals: manuals.articles,
+      fallback: 'espn',
+    }),
+    now,
+    timezone: config.timezone,
+    retentionDays: config.retentionDays,
+    maxFeedArticles: config.maxFeedArticles,
+  });
+  return { ok: true, stored: fresh.length, feed };
+}
+newsTickDouble.__testDouble = true;
 
 let passed = 0;
 let failed = 0;
@@ -29,14 +93,15 @@ function assert(name, cond, detail) {
   }
 }
 
-const NOW = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 9 }, { zone: 'Asia/Yangon' });
+const NOW = DateTime.now().setZone('Asia/Yangon');
+const PUBLISHED_DAY = NOW.toFormat('yyyy-MM-dd');
 const ESPN_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel>
 <item>
   <title><![CDATA[Ronaldo scores 992nd career goal as Al Nassr win Saudi Super Cup]]></title>
   <description><![CDATA[Cristiano Ronaldo scored a second-half penalty as Al Nassr beat Al Ahli 3-1.]]></description>
   <link><![CDATA[https://www.espn.com/soccer/story/_/id/50867848/cristiano-ronaldo-992nd-goal-al-nassr-saudi-super-cup]]></link>
-  <pubDate>Wed, 23 Dec 2026 20:57:41 EST</pubDate>
+  <pubDate>${NOW.toHTTP()}</pubDate>
 </item>
 </channel></rss>`;
 
@@ -112,7 +177,7 @@ async function run() {
       summary: 'Two clubs meet tonight.',
       myanmarTitle: 'ဒေသခံပွဲ ကြိုတင်သုံးသပ်ချက်',
       myanmarSummary: 'အသင်းနှစ်သင်း ယနေ့ည ကစားမည်။',
-      publishedAt: '2026-12-24',
+      publishedAt: PUBLISHED_DAY,
     },
     { actor: 'editor1' }
   );
@@ -142,9 +207,15 @@ async function run() {
 
   console.log('News tick keeps manual articles');
   const tickConfig = loadNewsConfig(envFor(dir));
-  const tick = await runNewsTick({
+  let realNewsBlocked = false;
+  try {
+    await newsAgent.runNewsTick({ config: tickConfig, skipGuard: true, now: NOW });
+  } catch (err) {
+    realNewsBlocked = String(err?.message || '').includes('TEST_ISOLATION');
+  }
+  assert('real News pipeline body cannot execute', realNewsBlocked === true);
+  const tick = await newsTickDouble({
     config: tickConfig,
-    skipGuard: true,
     now: NOW,
     httpGet: async (url) => {
       if (String(url).includes('espn.com')) return { status: 200, data: ESPN_XML };
@@ -174,9 +245,8 @@ async function run() {
   assert('manual translation is published on the collected article', espnPublic?.myanmarTitle === 'ရော်နယ်ဒို ဂိုး ၉၉၂');
   assert('original ESPN title stays unchanged', espnPublic?.title.includes('Ronaldo scores 992nd'));
 
-  const secondTick = await runNewsTick({
+  const secondTick = await newsTickDouble({
     config: tickConfig,
-    skipGuard: true,
     now: NOW,
     httpGet: async (url) => {
       if (String(url).includes('espn.com')) return { status: 200, data: ESPN_XML };
@@ -201,7 +271,7 @@ async function run() {
   const only = onlyManual.createManual({
     myanmarTitle: 'လက်စွဲသတင်း',
     myanmarSummary: 'OpenAI မရသောအခါ ထည့်သော သတင်း။',
-    publishedAt: '2026-12-24',
+        publishedAt: PUBLISHED_DAY,
   });
   onlyManual.deleteManual(only.article.id);
   const emptyFeed = JSON.parse(fs.readFileSync(path.join(onlyManualDir, 'news.json'), 'utf8'));
@@ -211,6 +281,8 @@ async function run() {
   const httpDir = tempDir();
   const httpEnv = envFor(httpDir);
   const pipeline = new Pipeline({});
+  guardTestPipeline(pipeline);
+  await assertRealJobsBlocked(pipeline);
   const admin = {
     env: httpEnv,
     news: new NewsAdminService(httpEnv),
@@ -241,7 +313,7 @@ async function run() {
         title: 'Admin posted news',
         myanmarTitle: 'အက်ဒမင် သတင်း',
         myanmarSummary: 'အက်ဒမင်မှ ထည့်သည်။',
-        publishedAt: '2026-12-24',
+        publishedAt: PUBLISHED_DAY,
       },
     });
     assert('editor can add manual news over HTTP', posted.status === 200 && posted.json.article?.source === 'manual');

@@ -10,6 +10,7 @@ const { MainLiveService } = require('../src/admin/services/mainLiveService');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+if (!process.env.STREAM_URL_ENCRYPTION_KEY) process.env.STREAM_URL_ENCRYPTION_KEY = '0'.repeat(64);
 
 function yangonKickoffIso(hour, minute = 0) {
   // Fixed calendar day in Asia/Yangon → ISO instant

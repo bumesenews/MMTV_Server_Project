@@ -5,6 +5,7 @@ const { logger, logEvent, events } = require('../utils/logger');
 const { githubHeaders } = require('./configLoader');
 const { getGithubMonitor } = require('../monitor/github.monitor');
 const { hasDataChanged, hashPayload } = require('../utils/compare');
+const { publicPayloadHasPlaintextStream } = require('../utils/streamUrlCrypto');
 
 const GITHUB_TIMEOUT_MS = Number(process.env.GITHUB_HTTP_TIMEOUT_MS || 30000);
 const GITHUB_RETRIES = Math.max(1, Number(process.env.GITHUB_HTTP_RETRIES || 4));
@@ -343,6 +344,17 @@ class GitHubService {
 
     if (payload == null) {
       return { uploaded: false, reason: 'invalid_payload', path: filePath };
+    }
+
+    if (
+      (feedKey === 'matches' || feedKey === 'mainlive') &&
+      publicPayloadHasPlaintextStream(payload)
+    ) {
+      logEvent(events.GITHUB_SKIPPED, 'GitHub upload skipped — refuse plaintext stream URLs', {
+        path: filePath,
+        feed: feedKey,
+      });
+      return { uploaded: false, reason: 'refuse_plaintext', path: filePath };
     }
 
     // Never wipe a previously populated feed with empty on scrape failure.

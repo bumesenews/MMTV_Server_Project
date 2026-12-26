@@ -2,7 +2,7 @@ const express = require('express');
 const { getCheckIntervalMinutes } = require('../utils/time');
 const { buildLiveHealthSnapshot } = require('../services/liveHealthSnapshot');
 
-function createApiRouter({ pipeline, cache, requireApiKey }) {
+function createApiRouter({ pipeline, cache, requireApiKey, publicMatchesBody = (_req, payload) => payload }) {
   const router = express.Router();
 
   router.get('/health', (_req, res) => {
@@ -28,7 +28,7 @@ function createApiRouter({ pipeline, cache, requireApiKey }) {
 
   router.get('/matches', (req, res) => {
     if (!requireApiKey(req, res)) return;
-    const data = cache.getCurrent();
+    const data = publicMatchesBody(req, cache.getCurrent());
     if (!data) {
       return res.status(404).json({ ok: false, error: 'No cached data yet' });
     }
@@ -37,7 +37,7 @@ function createApiRouter({ pipeline, cache, requireApiKey }) {
 
   router.get('/matches/:matchId', (req, res) => {
     if (!requireApiKey(req, res)) return;
-    const data = cache.getCurrent();
+    const data = publicMatchesBody(req, cache.getCurrent());
     const match = data?.matches?.find((m) => m.matchId === req.params.matchId);
     if (!match) return res.status(404).json({ ok: false, error: 'Match not found' });
     return res.json({

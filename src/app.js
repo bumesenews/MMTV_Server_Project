@@ -4,6 +4,7 @@ const path = require('path');
 const { createApiRouter } = require('./routes/api');
 const { createAdminRouter } = require('./admin/routes/adminRoutes');
 const { logger } = require('./utils/logger');
+const { protectPublicMatchesPayload } = require('./utils/streamUrlCrypto');
 
 function createApp({ pipeline, cache, admin, env = process.env }) {
   const app = express();
@@ -27,13 +28,27 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
     ) {
       return true;
     }
-    if (!apiKey) return true;
+    // An empty API_KEY is never valid authentication for internal routes.
+    if (!apiKey) {
+      res.status(401).json({ ok: false, error: 'Unauthorized' });
+      return false;
+    }
     const header = req.header('x-api-key') || req.query.apiKey;
     if (header !== apiKey) {
       res.status(401).json({ ok: false, error: 'Unauthorized' });
       return false;
     }
     return true;
+  }
+
+  function callerHasApiKey(req) {
+    if (!apiKey) return false;
+    const presented = req.header('x-api-key') || req.query.apiKey;
+    return presented === apiKey;
+  }
+
+  function publicMatchesBody(payload) {
+    return protectPublicMatchesPayload(payload);
   }
 
   function sendDelivery(res, feed, fallback = null) {
@@ -82,16 +97,21 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
   // Flutter delivery aliases (same shapes as GitHub raw JSON)
   app.get('/flutter/mainlive.json', (req, res) => {
     if (!publicJson && !requireApiKey(req, res)) return;
-    return sendDelivery(res, 'mainlive');
+    const data = cache.getDelivery('mainlive');
+    if (data == null) return res.status(404).json({ ok: false, error: 'No data' });
+    // Public MainLive responses use the same read-time stream protection as Matches.
+    // A valid API key keeps the stored internal payload unchanged.
+    if (callerHasApiKey(req)) return res.json(data);
+    return res.json(publicMatchesBody(data));
   });
 
   app.get('/flutter/matches.json', (req, res) => {
     if (!publicJson && !requireApiKey(req, res)) return;
     const delivery = cache.getDelivery('matches');
-    if (delivery) return res.json(delivery);
+    if (delivery) return res.json(publicMatchesBody(delivery));
     const data = cache.getCurrent();
     if (!data) return res.status(404).json({ ok: false, error: 'No data' });
-    return res.json(data);
+    return res.json(publicMatchesBody(data));
   });
 
   app.get('/flutter/highlight.json', (req, res) => {
@@ -127,7 +147,12 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
     return res.status(404).json({ ok: false, error: 'No data' });
   });
 
-  app.use('/api', createApiRouter({ pipeline, cache, requireApiKey }));
+  app.use('/api', createApiRouter({
+    pipeline,
+    cache,
+    requireApiKey,
+    publicMatchesBody: (req, payload) => (callerHasApiKey(req) ? payload : publicMatchesBody(payload)),
+  }));
 
   if (admin) {
     app.use('/api/admin', createAdminRouter(admin));

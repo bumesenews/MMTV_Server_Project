@@ -1,5 +1,6 @@
 const { generateFlutterJson } = require('../../services/jsonGenerator');
 const { buildDeliveryBundle } = require('../../services/deliveryFormats');
+const { isDeliveryEncryptionError } = require('../../utils/streamUrlCrypto');
 const { priorityMapFromSourcesDoc } = require('../../sources/registry');
 const { getGithubMonitor } = require('../../monitor/github.monitor');
 const { enrichMatchState } = require('../../services/statusService');
@@ -78,7 +79,16 @@ class PublishService {
       });
     }
 
-    const delivery = { mainlive: this.mainLive.toDeliveryPayload() };
+    let delivery;
+    try {
+      delivery = { mainlive: this.mainLive.toDeliveryPayload() };
+    } catch (err) {
+      if (!isDeliveryEncryptionError(err)) throw err;
+      logger.error('MainLive delivery encryption failed — keeping previous delivery', {
+        error: err.code || err.message,
+      });
+      return { ok: false, reason: err.code || err.message };
+    }
     const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
 
     let github = { uploaded: false, reason: 'local_unchanged', feeds: {} };
@@ -331,14 +341,14 @@ class PublishService {
       highlights: extras.highlights ?? previous?.highlights ?? [],
     };
 
-    // Do not embed full sources.json (domains/selectors/attrs) into matches.json —
-    // that config already lives in GitHub config/sources.json.
-    const { sourcesDoc: _omitSourcesDoc, ...publicMeta } = meta || {};
+    // Source rules are used for Flutter header validation, then stripped from the public feed.
+    const { sourcesDoc = null, ...publicMeta } = meta || {};
 
     const payload = generateFlutterJson(
       sync.matches,
       {
         ...publicMeta,
+        sourcesDoc,
         adminApplied: true,
         sync: {
           removedExpired: sync.removedExpired,
@@ -392,10 +402,26 @@ class PublishService {
       }
     }
 
-    const delivery = buildDeliveryBundle({
-      matchesPayload: payloadForDelivery,
-      highlights: extrasMerged.highlights,
-    });
+    let delivery;
+    try {
+      delivery = buildDeliveryBundle({
+        matchesPayload: payloadForDelivery,
+        highlights: extrasMerged.highlights,
+        sourcesDoc,
+      });
+    } catch (err) {
+      if (!isDeliveryEncryptionError(err)) throw err;
+      logger.error('Matches delivery encryption failed — keeping previous delivery', {
+        error: err.code || err.message,
+      });
+      return {
+        ok: false,
+        reason: err.code || err.message,
+        payload: cached,
+        changed: false,
+        github: { uploaded: false, reason: err.code || 'encryption_failed' },
+      };
+    }
 
     const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
 

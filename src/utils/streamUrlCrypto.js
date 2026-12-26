@@ -112,23 +112,100 @@ function decryptMatchStreamFields(match, key) {
   return next;
 }
 
+function isPlaintextStreamUrl(value) {
+  const text = String(value || '').trim();
+  if (!text) return false;
+  if (isEncryptedStreamUrl(text)) return false;
+  return /^https?:\/\//i.test(text) || /\.m3u8(\?|#|$)/i.test(text);
+}
+
+/**
+ * Public playback URLs must be ENC:v1 or absent. Never return the original plaintext.
+ */
+function protectPublicStreamUrl(url, key = loadStreamUrlKey()) {
+  if (url == null) return url;
+  if (typeof url !== 'string') return null;
+  const plain = url.trim();
+  if (!plain) return url;
+  if (isEncryptedStreamUrl(plain)) return plain;
+  if (!key) return null;
+  const encrypted = encryptStreamUrl(plain, key);
+  return isEncryptedStreamUrl(encrypted) ? encrypted : null;
+}
+
+function protectPublicMatchStreams(match, key) {
+  if (!match || typeof match !== 'object') return match;
+  const next = { ...match };
+  if (next.streamUrl !== undefined) next.streamUrl = protectPublicStreamUrl(next.streamUrl, key);
+  if (Array.isArray(next.streams)) {
+    next.streams = next.streams.map((stream) => {
+      if (!stream || typeof stream !== 'object') return stream;
+      if (stream.url === undefined) return stream;
+      return { ...stream, url: protectPublicStreamUrl(stream.url, key) };
+    });
+  }
+  return next;
+}
+
+/** Keep the caller payload shape. Encrypt or remove plaintext playback URLs. */
+function protectPublicMatchesPayload(payload, key = loadStreamUrlKey()) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const next = { ...payload };
+  if (Array.isArray(payload.matches)) {
+    next.matches = payload.matches.map((match) => protectPublicMatchStreams(match, key));
+  }
+  if (Array.isArray(payload.highlights)) {
+    next.highlights = payload.highlights.map((row) => {
+      if (!row || typeof row !== 'object' || row.m3u8 === undefined) return row;
+      return { ...row, m3u8: protectPublicStreamUrl(row.m3u8, key) };
+    });
+  }
+  return next;
+}
+
+function publicPayloadHasPlaintextStream(payload) {
+  const matches = Array.isArray(payload?.matches) ? payload.matches : [];
+  for (const match of matches) {
+    if (isPlaintextStreamUrl(match?.streamUrl)) return true;
+    for (const stream of match?.streams || []) {
+      if (isPlaintextStreamUrl(stream?.url)) return true;
+    }
+  }
+  for (const row of payload?.highlights || []) {
+    if (isPlaintextStreamUrl(row?.m3u8)) return true;
+  }
+  return false;
+}
+
+function deliveryEncryptionError(code) {
+  const err = new Error(code);
+  err.code = code;
+  return err;
+}
+
+function isDeliveryEncryptionError(err) {
+  return (
+    err?.code === 'STREAM_URL_ENCRYPTION_KEY_MISSING' ||
+    err?.code === 'STREAM_URL_ENCRYPTION_FAILED'
+  );
+}
+
 function encryptPublicMatchesPayload(payload, key = loadStreamUrlKey()) {
   if (!payload || !Array.isArray(payload.matches)) return payload;
-  if (!key) {
-    const hasUrl = payload.matches.some(
-      (m) =>
-        String(m?.streamUrl || '').trim() ||
-        (m?.streams || []).some((s) => String(s?.url || '').trim())
-    );
-    if (hasUrl && !_missingKeyWarned) {
+  if (publicPayloadHasPlaintextStream({ matches: payload.matches }) && !key) {
+    if (!_missingKeyWarned) {
       _missingKeyWarned = true;
       logger.warn(
-        'STREAM_URL_ENCRYPTION_KEY is not set — public matches.json stream URLs stay plaintext'
+        'STREAM_URL_ENCRYPTION_KEY is not set — refusing to publish plaintext stream URLs'
       );
     }
-    return payload;
+    throw deliveryEncryptionError('STREAM_URL_ENCRYPTION_KEY_MISSING');
   }
+  if (!key) return payload;
   const matches = payload.matches.map((m) => encryptMatchStreamFields(m, key));
+  if (publicPayloadHasPlaintextStream({ matches })) {
+    throw deliveryEncryptionError('STREAM_URL_ENCRYPTION_FAILED');
+  }
   const next = { ...payload, matches };
   if (next.meta && typeof next.meta === 'object') {
     next.meta = { ...next.meta };
@@ -154,4 +231,10 @@ module.exports = {
   decryptMatchStreamFields,
   encryptPublicMatchesPayload,
   decryptMatchesList,
+  protectPublicStreamUrl,
+  protectPublicMatchStreams,
+  protectPublicMatchesPayload,
+  publicPayloadHasPlaintextStream,
+  isPlaintextStreamUrl,
+  isDeliveryEncryptionError,
 };

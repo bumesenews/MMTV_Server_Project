@@ -27,7 +27,12 @@ const {
 } = require('../src/utils/time');
 const { StreamEngine } = require('../src/services/streamEngine');
 const { JobQueue } = require('../src/utils/jobQueue');
+const { logger } = require('../src/utils/logger');
+logger.silent = true;
+for (const transport of logger.transports || []) transport.silent = true;
+
 const { Pipeline } = require('../src/services/pipeline');
+const { guardTestPipeline, assertRealJobsBlocked } = require('./testPipelineGuard');
 const {
   mergeStreamLists,
   combineMatchRecords,
@@ -366,6 +371,8 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
   console.log('\n=== Phase 4: health diagnostics + finally locks ===');
   {
     const p = new Pipeline({});
+    guardTestPipeline(p);
+    await assertRealJobsBlocked(p);
     p.running = true;
     p._runningSince = Date.now() - 5000;
     p.lastDiscoveryAt = '2026-09-06T01:00:00.000Z';

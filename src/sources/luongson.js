@@ -112,6 +112,7 @@ class LuongSonSource extends BaseStreamingSource {
           validateStreams: options.validateStreams,
           shouldAbort: options.shouldAbort,
           capturePlaybackHeaders: Boolean(options.capturePlaybackHeaders),
+          savedStreams: options.savedStreams || [],
         }),
       'extractStreams'
     );

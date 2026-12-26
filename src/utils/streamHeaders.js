@@ -448,6 +448,269 @@ function containsSensitive(value) {
  * omitted unless the admin typed it. Players need Origin next to Referer.
  * Keep a typed Origin. When it is blank, use the Referer origin.
  */
+/**
+ * Browser reuse still waits for a captured Cookie, or a finished header pass.
+ * Flutter publishing uses source-specific rules and does not treat Cookie as
+ * universally mandatory.
+ */
+function playbackHeadersCaptured(stream) {
+  const headers = fillOriginFromReferer(
+    pickPlaybackHeaders(stream?.streamHeaders || stream?.headers || {})
+  );
+  if (!headers.Referer || !headers['User-Agent'] || !headers.Origin) return false;
+  if (headers.Cookie) return true;
+  return stream?.keepPlaybackHeaders === true;
+}
+
+const SOURCE_PLAYBACK_RULES = {
+  default: { referer: true, userAgent: true, origin: true, cookie: false },
+};
+
+function sourceNameOf(stream, sourceConfig) {
+  return String(stream?.source || sourceConfig?.name || '')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Source-specific playback rules.
+ * Cookie is required only when the source or stream says so, or when that
+ * source's configured playback headers already include a Cookie.
+ */
+function playbackHeaderRules(stream, sourceConfig = {}) {
+  const source = sourceNameOf(stream, sourceConfig);
+  const configured = SOURCE_PLAYBACK_RULES[source] || SOURCE_PLAYBACK_RULES.default;
+  const configuredCookie = Boolean(
+    pickPlaybackHeaders(sourceConfig.playbackHeaders).Cookie ||
+      pickPlaybackHeaders(sourceConfig.headers).Cookie
+  );
+  const cookieRequired =
+    stream?.cookieRequired === true ||
+    sourceConfig.cookieRequired === true ||
+    configured.cookie === true ||
+    configuredCookie;
+  return {
+    referer: configured.referer !== false,
+    userAgent: configured.userAgent !== false,
+    origin: configured.origin !== false,
+    cookie: Boolean(cookieRequired),
+  };
+}
+
+function isManualPlaybackStream(stream) {
+  if (!stream) return false;
+  if (stream.manualId) return true;
+  return String(stream.source || '').trim().toLowerCase() === 'manual';
+}
+
+function normalizePlaybackValidation(value) {
+  return String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
+}
+
+function validationTokens(stream) {
+  return [
+    stream?.validation?.state,
+    stream?.validation?.reason,
+    stream?.validationStatus,
+    stream?.validationReason,
+  ]
+    .map((value) => normalizePlaybackValidation(value))
+    .filter(Boolean);
+}
+
+function isHttp401Validation(stream) {
+  return validationTokens(stream).some((token) => token === 'HTTP_401' || token === '401');
+}
+
+function isHttp403Token(value) {
+  const token = normalizePlaybackValidation(value);
+  return token === 'HTTP_403' || token === '403';
+}
+
+function playbackValidationMarker(stream) {
+  if (isHttp401Validation(stream)) return null;
+  const values = [
+    stream?.validation?.state,
+    stream?.validation?.reason,
+    stream?.validationStatus,
+    stream?.validationReason,
+  ];
+  for (const value of values) {
+    if (isHttp403Token(value)) return 'HTTP_403';
+  }
+  return null;
+}
+
+/**
+ * Genuine HTTP 403 identity.
+ * A validator result must say HTTP 403 in validation.state or validation.reason.
+ * Public rows that no longer carry validation may keep the published marker.
+ * HTTP 401 and unrelated marker strings never qualify.
+ */
+function isGenuineHttp403PlaybackStream(stream) {
+  if (!stream?.url || isManualPlaybackStream(stream)) return false;
+  if (isHttp401Validation(stream)) return false;
+  const state = stream?.validation?.state;
+  const reason = stream?.validation?.reason;
+  if (stream?.validation && (state || reason)) {
+    return isHttp403Token(state) || isHttp403Token(reason);
+  }
+  return isHttp403Token(stream?.validationStatus) || isHttp403Token(stream?.validationReason);
+}
+
+function isHttp403PlaybackStream(stream) {
+  return isGenuineHttp403PlaybackStream(stream);
+}
+
+function http403PublicFields(stream) {
+  if (!isHttp403PlaybackStream(stream)) return null;
+  return {
+    validationStatus: 'HTTP_403',
+    validationReason: 'HTTP_403',
+  };
+}
+
+/**
+ * Automatic publish readiness. Referer, User-Agent, and Origin are required.
+ * Cookie is required only for sources whose rule says so.
+ */
+function playbackHeadersReady(stream, sourceConfig = {}) {
+  if (!stream || stream.headersPending) return false;
+  const headers = fillOriginFromReferer(
+    pickPlaybackHeaders(stream?.streamHeaders || stream?.headers || {})
+  );
+  const rules = playbackHeaderRules(stream, sourceConfig);
+  if (rules.referer && !headers.Referer) return false;
+  if (rules.userAgent && !headers['User-Agent']) return false;
+  if (rules.origin && !headers.Origin) return false;
+  if (rules.cookie && !headers.Cookie) return false;
+  return true;
+}
+
+function sourceConfigMap(sourceConfigs) {
+  if (!sourceConfigs) return {};
+  if (Array.isArray(sourceConfigs)) {
+    const map = {};
+    for (const row of sourceConfigs) {
+      const name = String(row?.name || '').trim().toLowerCase();
+      if (name) map[name] = row;
+    }
+    return map;
+  }
+  if (Array.isArray(sourceConfigs.sources)) return sourceConfigMap(sourceConfigs.sources);
+  const map = {};
+  for (const [name, row] of Object.entries(sourceConfigs)) {
+    const key = String(name || '').trim().toLowerCase();
+    if (key) map[key] = row && typeof row === 'object' ? row : {};
+  }
+  return map;
+}
+
+function sourceConfigForStream(stream, sourceConfigs = {}) {
+  const map = sourceConfigMap(sourceConfigs);
+  const name = String(stream?.source || '').trim().toLowerCase();
+  return (name && map[name]) || {};
+}
+
+function streamsHaveRequiredPlaybackHeaders(streams) {
+  const list = Array.isArray(streams) ? streams.filter((stream) => stream?.url) : [];
+  return list.length > 0 && list.every((stream) => playbackHeadersCaptured(stream));
+}
+
+/** Automatic streams may publish only when their source header rules pass. */
+function isSingleSourceConfig(value) {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      (value.playbackHeaders ||
+        value.headers ||
+        value.cookieRequired != null ||
+        Array.isArray(value.domains) ||
+        value.type)
+  );
+}
+
+function isFlutterPublishableStream(stream, sourceConfigOrMap = {}) {
+  if (!stream?.url || stream.headersPending) return false;
+  if (isManualPlaybackStream(stream)) return true;
+  if (isHttp403PlaybackStream(stream)) return true;
+  const config = isSingleSourceConfig(sourceConfigOrMap)
+    ? sourceConfigOrMap
+    : sourceConfigForStream(stream, sourceConfigOrMap);
+  return playbackHeadersReady(stream, config);
+}
+
+/**
+ * MainLive raw header view.
+ * Captured stream headers win. Explicit source playbackHeaders may fill gaps.
+ * Global defaults, match-page guesses, and Cakhia/Socolive player Referers are not added.
+ */
+function rawMainLivePlaybackHeaders(stream, sourceConfig = {}) {
+  const captured = pickPlaybackHeaders(stream?.streamHeaders || stream?.headers || {});
+  const headerCookie = pickPlaybackHeaders(stream?.headers || {}).Cookie;
+  const streamCookie = pickPlaybackHeaders(stream?.streamHeaders || {}).Cookie;
+  const source = sourcePlaybackHeaders(sourceConfig);
+  const merged = { ...source, ...captured };
+  const cookie = mergeCookieHeaders(
+    mergeCookieHeaders(headerCookie, streamCookie),
+    stream?.playbackCookie
+  );
+  if (cookie) merged.Cookie = cookie;
+  else if (source.Cookie) merged.Cookie = source.Cookie;
+  return fillOriginFromReferer(merged);
+}
+
+/** Ordinary MainLive rows must already have captured or explicit source headers. */
+function rawMainLiveHeadersReady(stream, sourceConfig = {}) {
+  if (!stream?.url || stream.headersPending) return false;
+  if (isManualPlaybackStream(stream)) return true;
+  if (isGenuineHttp403PlaybackStream(stream)) return true;
+  const headers = rawMainLivePlaybackHeaders(stream, sourceConfig);
+  return playbackHeadersReady(
+    { ...stream, headers, streamHeaders: headers },
+    sourceConfig
+  );
+}
+
+function samePlaybackSource(left, right) {
+  const a = String(left || '').trim().toLowerCase();
+  const b = String(right || '').trim().toLowerCase();
+  return Boolean(a) && a === b;
+}
+
+/** A pending header capture is not playable, even when the HLS URL already validated. */
+function isPublishablePlaybackStream(stream, sourceConfig = {}) {
+  return isFlutterPublishableStream(stream, sourceConfig);
+}
+
+/** Copy previously saved playback headers onto a newly extracted stream with the same source and playlist. */
+function reuseSavedPlaybackHeaders(streams, savedStreams) {
+  const saved = Array.isArray(savedStreams) ? savedStreams : [];
+  return (streams || []).map((stream) => {
+    if (!stream?.url || playbackHeadersCaptured(stream)) return stream;
+    const hit = saved.find(
+      (item) =>
+        item?.url &&
+        samePlaybackSource(item.source, stream.source) &&
+        playlistIdentity(item.url) === playlistIdentity(stream.url)
+    );
+    if (!hit || !playbackHeadersCaptured(hit)) return stream;
+    const headers = {
+      ...pickPlaybackHeaders(stream.streamHeaders || stream.headers || {}),
+      ...pickPlaybackHeaders(hit.streamHeaders || hit.headers || {}),
+    };
+    return {
+      ...stream,
+      headers,
+      streamHeaders: headers,
+      keepPlaybackHeaders: hit.keepPlaybackHeaders === true || Boolean(headers.Cookie),
+    };
+  });
+}
+
 function fillOriginFromReferer(headers) {
   if (!headers || typeof headers !== 'object') return headers || null;
   const current = String(headers.Origin || headers.origin || '').trim();
@@ -478,6 +741,23 @@ module.exports = {
   originFromUrl,
   originReferer,
   fillOriginFromReferer,
+  playbackHeadersCaptured,
+  playbackHeaderRules,
+  playbackHeadersReady,
+  streamsHaveRequiredPlaybackHeaders,
+  isFlutterPublishableStream,
+  rawMainLivePlaybackHeaders,
+  rawMainLiveHeadersReady,
+  isHttp403PlaybackStream,
+  isGenuineHttp403PlaybackStream,
+  isHttp401Validation,
+  http403PublicFields,
+  playbackValidationMarker,
+  sourceConfigMap,
+  sourceConfigForStream,
+  reuseSavedPlaybackHeaders,
+  isPublishablePlaybackStream,
+  samePlaybackSource,
   playlistIdentity,
   cookieHeaderForUrl,
   cookieHeaderForPlayback,

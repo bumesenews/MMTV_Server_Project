@@ -81,7 +81,7 @@ function readMainLiveStatus(pipeline) {
   return {
     valid: true,
     mainLivePending: pipeline._pendingMainLiveExtract,
-    mainLiveRunning: active > 0,
+    mainLiveRunning: active > 0 || pipeline.mainLiveRunning === true,
   };
 }
 

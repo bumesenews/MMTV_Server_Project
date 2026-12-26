@@ -10,7 +10,14 @@ const LIVE_UNTIL_AFTER_MIN = 180;
 function streamRowIsValid(stream) {
   if (!stream || !String(stream.url || '').trim()) return false;
   if (stream.active === false) return false;
+  const { isHttp403PlaybackStream } = require('./streamHeaders');
+  if (isHttp403PlaybackStream(stream)) return false;
   if (stream.validation && stream.validation.ok === false) return false;
+  const marker = String(stream.validationStatus || stream.validationReason || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
+  if (marker === 'HTTP_403' || marker === '403') return false;
   return true;
 }
 
@@ -19,7 +26,22 @@ function hasValidStreamUrl(match) {
   const streams = Array.isArray(match?.streams) ? match.streams : [];
   if (streams.some(streamRowIsValid)) return true;
   if (streams.length) return false;
-  return Boolean(String(match?.streamUrl || '').trim());
+  const topUrl = String(match?.streamUrl || '').trim();
+  if (!topUrl) return false;
+  const { isHttp403PlaybackStream } = require('./streamHeaders');
+  // A 403-only row can lose streams[] and still keep streamUrl. That URL is not playable.
+  if (
+    isHttp403PlaybackStream({
+      url: topUrl,
+      source: match?.source || match?.matchUrlSource,
+      validation: match?.validation,
+      validationStatus: match?.validationStatus,
+      validationReason: match?.validationReason,
+    })
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**

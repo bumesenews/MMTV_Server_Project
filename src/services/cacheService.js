@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { logger } = require('../utils/logger');
 const { hasDataChanged, hashPayload, sanitizeForCompare } = require('../utils/compare');
+const { publicPayloadHasPlaintextStream } = require('../utils/streamUrlCrypto');
 
 class CacheService {
   constructor(dataDir = path.resolve(process.cwd(), 'data')) {
@@ -70,11 +71,16 @@ class CacheService {
     return this.readJson(file);
   }
 
+  resultsFeedHasRows(payload) {
+    return Array.isArray(payload?.results) && payload.results.length > 0;
+  }
+
   /**
    * Persist delivery feeds under data/delivery/ for local Flutter endpoints + GitHub compare.
    * Keys with null/undefined are skipped so admin-owned feeds (e.g. mainlive) stay intact.
+   * Empty Results never replace a populated results feed unless allowEmptyResults is explicit.
    */
-  saveDeliveryBundle(bundle) {
+  saveDeliveryBundle(bundle, { allowEmptyResults = false } = {}) {
     this.ensureDir();
     const previous = this.getDeliveryBundle();
     const changed = {};
@@ -89,6 +95,24 @@ class CacheService {
 
     for (const key of keys) {
       if (bundle[key] == null) {
+        changed[key] = false;
+        continue;
+      }
+      if (
+        key === 'results' &&
+        !allowEmptyResults &&
+        this.resultsFeedHasRows(previous.results) &&
+        !this.resultsFeedHasRows(bundle.results)
+      ) {
+        logger.warn('Refusing empty Results overwrite of saved results');
+        changed[key] = false;
+        continue;
+      }
+      if (
+        (key === 'matches' || key === 'mainlive') &&
+        publicPayloadHasPlaintextStream(bundle[key])
+      ) {
+        logger.warn('Refusing plaintext stream delivery overwrite', { feed: key });
         changed[key] = false;
         continue;
       }

@@ -17,7 +17,12 @@ const {
   applyMorningResult,
   morningSlotShouldRun,
 } = require('../src/utils/morningRetry');
+const { logger } = require('../src/utils/logger');
+logger.silent = true;
+for (const transport of logger.transports || []) transport.silent = true;
+
 const { Pipeline } = require('../src/services/pipeline');
+const { guardTestPipeline, installNewsGateDouble, assertRealJobsBlocked } = require('./testPipelineGuard');
 
 let passed = 0;
 let failed = 0;
@@ -121,6 +126,7 @@ assert(
 console.log('\n=== Phase 3: locks — active vs stale ===');
 {
   const p = new Pipeline({ PIPELINE_MAX_RUN_MS: String(60 * 1000) });
+  guardTestPipeline(p);
   p.highlightRunning = true;
   p._highlightSince = Date.now();
   p._clearStuckJobLocks();
@@ -128,7 +134,13 @@ console.log('\n=== Phase 3: locks — active vs stale ===');
 
   p._highlightSince = Date.now() - 6 * 60 * 1000;
   p._clearStuckJobLocks();
-  assert('Stale lock recovered', p.highlightRunning === false && p._highlightSince === 0);
+  assert(
+    'Stale active lock stays held until the owner finishes',
+    p.highlightRunning === true && p._highlightSince > 0
+  );
+  p.highlightRunning = false;
+  p._highlightSince = 0;
+  assert('Owner cleanup releases the stale lock', p.highlightRunning === false);
 
   p.highlightRunning = true;
   p._highlightSince = 0;
@@ -139,6 +151,10 @@ console.log('\n=== Phase 3: locks — active vs stale ===');
 console.log('\n=== Phase 3: duplicate / one-at-a-time / queue Matches ===');
 {
   const p = new Pipeline({ PIPELINE_MAX_RUN_MS: String(20 * 60 * 1000) });
+  guardTestPipeline(p);
+  if (['run', 'runResults', 'runHighlights', 'runNews', 'monitorHighlightPlayback', 'retryPendingMainLiveExtracts'].some((name) => p[name].__testIsolation !== true)) {
+    throw new Error('TEST_ISOLATION: Phase 3 pipeline jobs are not blocked');
+  }
   // Simulate non-peak by only testing lock flags (peak gate uses wall clock —
   // force:true bypasses peak for admin/manual).
   p.highlightRunning = true;
@@ -269,6 +285,9 @@ assert('Tips morning feed removed', MORNING_FEEDS.tips == null);
 async function testInProcessNewsLock() {
   console.log('\n=== Phase 3: in-process news lock ===');
   const p = new Pipeline({ NEWS_ENABLED: 'true' });
+  guardTestPipeline(p);
+  await assertRealJobsBlocked(p);
+  installNewsGateDouble(p);
   p.running = true;
   p._runningSince = Date.now();
   const queued = await p.runNews();
@@ -279,6 +298,9 @@ async function testInProcessNewsLock() {
   p._pendingNews = false;
 
   const draining = new Pipeline({ NEWS_ENABLED: 'true' });
+  guardTestPipeline(draining);
+  await assertRealJobsBlocked(draining);
+  installNewsGateDouble(draining);
   draining._drainingQueued = true;
   const drainQueued = await draining.runNews();
   assert(
@@ -289,6 +311,9 @@ async function testInProcessNewsLock() {
   draining._pendingNews = false;
 
   const disabled = new Pipeline({ NEWS_ENABLED: 'false' });
+  guardTestPipeline(disabled);
+  await assertRealJobsBlocked(disabled);
+  installNewsGateDouble(disabled);
   const skipped = await disabled.runNews();
   assert('NEWS_ENABLED=false skips the news job', skipped.reason === 'disabled');
 

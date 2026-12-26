@@ -38,6 +38,13 @@ const { isBrowserProtocolError } = require('../utils/streamExtractPolicy');
  * Matches → Highlights → Results → News.
  */
 class Scheduler {
+  async closeBrowserAfterProtocolError() {
+    if (typeof this.pipeline?.browser?.closeIfIdle === 'function') {
+      return this.pipeline.browser.closeIfIdle();
+    }
+    return false;
+  }
+
   constructor(pipeline, env = process.env) {
     this.pipeline = pipeline;
     this.env = env;
@@ -88,7 +95,7 @@ class Scheduler {
               error: err.message,
             });
             try {
-              await this.pipeline?.browser?.close();
+              await this.closeBrowserAfterProtocolError();
             } catch {
               // next tick launches a fresh browser
             }

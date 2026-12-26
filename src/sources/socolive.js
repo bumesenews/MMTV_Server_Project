@@ -140,6 +140,7 @@ class SocoliveSource extends BaseStreamingSource {
           skipServerNames: options.skipServerNames || [],
           nameFirst: Boolean(options.nameFirst),
           capturePlaybackHeaders: Boolean(options.capturePlaybackHeaders),
+          savedStreams: options.savedStreams || [],
         }),
       'extractStreams'
     );

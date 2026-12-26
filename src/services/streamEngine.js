@@ -50,6 +50,7 @@ const {
   readSourceExtractState,
   sourceNeedsMorePlayerStreams,
 } = require('../utils/streamExtractPolicy');
+const { isFlutterPublishableStream } = require('../utils/streamHeaders');
 
 /**
  * Production multi-source streaming extraction engine (matches.json).
@@ -708,11 +709,15 @@ class StreamEngine {
       };
     }
     const first = (match?.streams || []).find((s) => isValidatedStream(s));
+    const sourceConfigs = {};
+    for (const src of this.sources) {
+      if (src?.name) sourceConfigs[src.name] = src.config || {};
+    }
     return {
       ...match,
       streamStatus,
-      streamUrl: firstValidatedStreamUrl(match),
-      streamHeaders: firstValidatedStreamHeaders(match),
+      streamUrl: firstValidatedStreamUrl(match, sourceConfigs),
+      streamHeaders: firstValidatedStreamHeaders(match, sourceConfigs),
       lastAttemptAt,
       attempts: maxSourceAttempts(streamSearch),
       validationStatus: validation.validationStatus,
@@ -816,12 +821,19 @@ class StreamEngine {
             const mins = minutesUntilKickoff(latest.kickoff);
             return mins != null && mins <= -STREAM_SEARCH_STOP_AFTER_MIN;
           }
+          if (this.abortRequested) return true;
           if (latest.streamSearch?.stopped) return true;
           return isStreamSearchStopped(latest.kickoff, latest.streamSearch);
         },
         skipServerNames: [...selectedServerNameSet(current.streams)],
         nameFirst: true,
         capturePlaybackHeaders: true,
+        savedStreams: [
+          ...(current.streams || []),
+          ...Object.values(current.streamSearch?.sources || {}).flatMap(
+            (state) => state?.pendingStreams || []
+          ),
+        ],
       });
       if (
         streams?.length &&
@@ -829,9 +841,19 @@ class StreamEngine {
       ) {
         streams = await validateStreams(streams);
       }
-      streams = (streams || []).filter((s) => isKeptAfterValidation(s));
+      const sourceConfig = source?.config || {};
+      const pendingHeld = (streams || []).filter(
+        (s) =>
+          s?.url &&
+          (s.headersPending ||
+            (isKeptAfterValidation(s) && !isFlutterPublishableStream(s, sourceConfig)))
+      );
+      streams = (streams || []).filter(
+        (s) => isKeptAfterValidation(s) && isFlutterPublishableStream(s, sourceConfig)
+      );
       streams = this.validator.dedupeAndRank(streams);
       playable = streams.filter((s) => isValidatedStream(s));
+      if (pendingHeld.length) streams = [...streams, ...pendingHeld];
       extractionMethod = streams[0]?.extractionMethod || null;
       if (!playable.length) {
         error = streams.some((s) => isHttp403BlockedStream(s))
@@ -839,6 +861,14 @@ class StreamEngine {
           : lastValidationReason || error;
       }
     } catch (err) {
+      if (err?.code === 'CHROME_DEFERRED_LOW_MEMORY') {
+        logger.warn('Chrome extract deferred — keeping saved streams', {
+          matchId,
+          source: source.name,
+          reason: 'low_memory',
+        });
+        return { skipped: true, reason: 'low_memory', deferred: true };
+      }
       error = normalizeExtractError(err);
       logEvent(events.SCRAPER_ERROR, 'Streaming source failed — continuing', {
         source: source.name,
@@ -886,13 +916,38 @@ class StreamEngine {
         sources: { ...((working.streamSearch && working.streamSearch.sources) || {}) },
       };
       const previous = this.sourceState(streamSearch, source.name);
+      const pendingStreams = (streams || []).filter(
+        (stream) =>
+          stream?.url &&
+          (stream.headersPending ||
+            (isKeptAfterValidation(stream) && !isFlutterPublishableStream(stream, source?.config || {})))
+      );
+      const publishable = (streams || []).filter((stream) =>
+        isFlutterPublishableStream(stream, source?.config || {})
+      );
+      const headersPending = pendingStreams.length > 0;
       streamSearch.sources[source.name] = nextSourceStateAfterAttempt({
         previous,
-        slot,
-        validatedStreams: playable,
-        error,
+        slot: headersPending ? null : slot,
+        validatedStreams: headersPending ? [] : playable.filter((stream) => !stream.headersPending),
+        error: headersPending ? 'HEADER_CAPTURE_DEFERRED' : error,
         extractionMethod,
       });
+      if (headersPending) {
+        streamSearch.sources[source.name] = {
+          ...streamSearch.sources[source.name],
+          status: previous.status === 'AVAILABLE' ? previous.status : 'SEARCHING',
+          extractPassComplete: false,
+          lastError: 'HEADER_CAPTURE_DEFERRED',
+          pendingStreams: pendingStreams.map((stream) => ({
+            ...stream,
+            headersPending: true,
+          })),
+        };
+      } else if (streamSearch.sources[source.name]) {
+        const { pendingStreams: _drop, ...restState } = streamSearch.sources[source.name];
+        streamSearch.sources[source.name] = restState;
+      }
 
       let next = {
         ...working,
@@ -900,12 +955,12 @@ class StreamEngine {
         streamAttempts: this.syncLegacyAttempts(streamSearch, mins),
       };
 
-      if (streams.length) {
+      if (publishable.length) {
         next = this.merger.mergeMatch(next, [
           {
             source: source.name,
             matchUrl,
-            streams,
+            streams: publishable,
             originalNames: job.originalNames || {
               [source.name]: working.originalNames?.[source.name],
             },

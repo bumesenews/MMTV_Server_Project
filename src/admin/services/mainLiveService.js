@@ -7,7 +7,7 @@ const { hashPayload, sanitizeForCompare } = require('../../utils/compare');
 const { toPublicMatch } = require('../../services/jsonGenerator');
 const { encryptPublicMatchesPayload } = require('../../utils/streamUrlCrypto');
 const { looksLikeM3u8, matchUrlEntries } = require('./mainLiveExtractPolicy');
-const { fillOriginFromReferer } = require('../../utils/streamHeaders');
+const { fillOriginFromReferer, isFlutterPublishableStream } = require('../../utils/streamHeaders');
 const {
   isMainLiveAutoStatusEligible,
   resolveMainLiveAutoStatus,
@@ -312,8 +312,51 @@ class MainLiveService {
     if (!current) throw new Error('MainLive match not found');
 
     const pageUrl = String(extraction.matchUrl || current.matchUrl || '').trim();
-    const found = Array.isArray(extraction.streams) ? extraction.streams.filter((s) => s?.url) : [];
+    const found = Array.isArray(extraction.streams)
+      ? extraction.streams.filter((s) => isFlutterPublishableStream(s, extraction.sourceConfig || {}))
+      : [];
     const sourceName = String(extraction.source || current.matchUrlSource || 'stream').trim();
+    const preserveExisting =
+      extraction.preserveExisting === true ||
+      extraction.deferred === true ||
+      extraction.ok === false ||
+      found.length === 0;
+    if (preserveExisting) {
+      const urls = matchUrlEntries(current).map((row) => {
+        if (pageUrl && row.url !== pageUrl) return row;
+        const attempts = Number(row.attempts) || 0;
+        const keptStreams = (current.streams || []).some((stream) => {
+          if (!stream?.url) return false;
+          const savedPage = String(stream.pageUrl || stream.matchPageUrl || '').trim();
+          return !pageUrl || !savedPage || savedPage === pageUrl;
+        });
+        return {
+          ...row,
+          source: sourceName || row.source,
+          status: keptStreams ? row.status || 'AVAILABLE' : 'FAILED',
+          error: keptStreams ? extraction.error || row.error || null : extraction.error || 'NOT_FOUND',
+          attempts: keptStreams ? attempts : attempts + 1,
+          extractedAt: new Date().toISOString(),
+        };
+      });
+      const primary = urls.find((row) => row.url === current.matchUrl) || urls[0] || null;
+      const next = {
+        ...current,
+        streams: current.streams || [],
+        hasStreams: (current.streams || []).length > 0,
+        streamCount: (current.streams || []).length,
+        matchUrls: urls,
+        matchUrlStatus: current.matchUrlStatus,
+        matchUrlExtractError: extraction.error || current.matchUrlExtractError || null,
+        matchUrlExtractAttempts: primary?.attempts || current.matchUrlExtractAttempts || 0,
+        matchUrlExtractAt: primary?.extractedAt || new Date().toISOString(),
+        matchUrlExtractQueued: false,
+        updatedAt: new Date().toISOString(),
+      };
+      all[matchId] = next;
+      this.store.write({ matches: all });
+      return next;
+    }
     const isManual = (s) => String(s?.source || '').toLowerCase() === 'manual';
     const manual = (current.streams || []).filter(
       (s) => isManual(s) && String(s.pageUrl || '') !== pageUrl

@@ -31,13 +31,17 @@ function hasPlayableStream(match) {
 
 /** Valid = non-empty URL that passed (or was kept as) active stream. */
 function hasValidStream(match) {
-  return (match.streams || []).some(
-    (s) =>
-      s &&
-      String(s.url || '').trim() &&
-      s.active !== false &&
-      (s.validation == null || s.validation.ok !== false)
-  );
+  const { isHttp403PlaybackStream } = require('../utils/streamHeaders');
+  return (match.streams || []).some((s) => {
+    if (!s || !String(s.url || '').trim() || s.active === false) return false;
+    if (isHttp403PlaybackStream(s)) return false;
+    if (s.validation && s.validation.ok === false) return false;
+    const marker = String(s.validationStatus || s.validationReason || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, '_');
+    return marker !== 'HTTP_403' && marker !== '403';
+  });
 }
 
 function resolveMatchStatus(match, options = {}) {

@@ -62,9 +62,15 @@ function resolvePlayerWait(config = {}, browserTimeout = 25000) {
     iframeRetries: 2,
     retryBackoffMs: 1500,
   };
+  const envNav = Number(process.env.PUPPETEER_NAV_TIMEOUT_MS);
   const navigationTimeoutMs = Math.min(
     30000,
-    Number(detection.navigationTimeoutMs || preset.navigationTimeoutMs || browserTimeout)
+    Number(
+      detection.navigationTimeoutMs ||
+        (Number.isFinite(envNav) && envNav > 0 ? envNav : null) ||
+        preset.navigationTimeoutMs ||
+        browserTimeout
+    )
   );
   return {
     waitUntil: detection.waitUntil || 'domcontentloaded',
@@ -146,6 +152,13 @@ class BaseStreamingSource {
         lastError = err;
         const msg = String(err.message || '');
         if (/ENOTFOUND|getaddrinfo/i.test(`${err.code || ''} ${msg}`)) {
+          break;
+        }
+        if (
+          err.code === 'CHROME_DEFERRED_LOW_MEMORY' ||
+          err.code === 'HEADER_CAPTURE_TIMEOUT' ||
+          err.code === 'STREAM_EXTRACT_TIMEOUT'
+        ) {
           break;
         }
         const hardCrash =

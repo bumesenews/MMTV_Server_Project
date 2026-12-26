@@ -59,6 +59,7 @@ Match URL discovery (Today / schedule page per streaming source)
 Stream extract (saved Match URL only)
    · −30 / −15 / −5, then kickoff / +5 / +10  →  STOP at +15
    · Axios first → Puppeteer only if Axios has no *validated* stream
+   · Chrome header capture is skipped when the validated stream already has Referer, User-Agent, Origin, and Cookie
    · header-aware HLS validation (Referer / UA / Origin / Cookie)
    · AVAILABLE only after validation.ok === true
         │
@@ -198,7 +199,13 @@ Flags `running`, `highlightRunning`, `resultsRunning`, and `newsRunning` can sti
 | `PUPPETEER_MAX_PAGES` | `2` | Max Chromium pages |
 | `MATCH_TIME_TOLERANCE_MIN` | `10` | \|FotMob − URL kickoff\| (Yangon) |
 | `MAX_STREAM_RETRIES` | `1` | Per-request HTTP/Puppeteer retry — **not** search attempts |
-| `PIPELINE_MAX_RUN_MS` | `1200000` (20 min) | Stuck job lock clear threshold |
+| `PIPELINE_MAX_RUN_MS` | `1200000` (20 min) | Stuck job cancel threshold; an active owner keeps the lock until cleanup |
+| `PIPELINE_LOCK_GRACE_MS` | `30000` | After cancel, wait this long before closing Chrome for the stale owner |
+| `HEADER_CAPTURE_TIMEOUT_MS` | calculated, at least nav + player wait | Chrome playback-header capture timeout; a smaller value cannot undercut the work budget |
+| `STREAM_EXTRACT_TIMEOUT_MS` | calculated, default floor `75000` | Chrome stream-extract timeout, kept below the 180s CDP timeout |
+| `PUPPETEER_NAV_TIMEOUT_MS` | `25000` | Match-page navigation timeout |
+| `CHROME_HEADER_MIN_FREE_MB` | `120` | Defer optional Chrome header capture below this free RAM |
+| `CHROME_EXTRACT_MIN_FREE_MB` | `70` | Defer required Chrome fallback below this free RAM |
 | `MATCH_EXPIRE_AFTER_SEC` | `10800` | Expire matches at kickoff+3h |
 
 Do not alias `MAX_STREAM_RETRIES` to `STREAM_MAX_ATTEMPTS`.

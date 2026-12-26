@@ -1,7 +1,15 @@
 const os = require('os');
 const { logger, logEvent, events } = require('../utils/logger');
 const { Normalizer } = require('../utils/normalize');
-const { todayYangon, isTodayOrTomorrow } = require('../utils/time');
+const {
+  todayYangon,
+  isTodayOrTomorrow,
+  minutesUntilKickoff,
+} = require('../utils/time');
+const {
+  STREAM_EXTRACT_LEAD_MIN,
+  STREAM_SEARCH_STOP_AFTER_MIN,
+} = require('../utils/scraperConfig');
 const {
   isFootballPeakWindow,
   mayRunLowPriorityHeavyJob,
@@ -45,7 +53,7 @@ const {
   allowEmptyMatchesFeed,
 } = require('./matchesSyncService');
 const { adminMatchFileName } = require('../utils/adminMatch');
-const { decryptMatchesList } = require('../utils/streamUrlCrypto');
+const { decryptMatchesList, isDeliveryEncryptionError } = require('../utils/streamUrlCrypto');
 
 /**
  * Main AWS processing pipeline (matches.json):
@@ -84,21 +92,35 @@ class Pipeline {
     this.newsRunning = false;
     this._newsSince = 0;
     this.lastNewsRun = null;
+    this.mainLiveRunning = false;
+    this._mainLiveSince = 0;
     this._pendingNews = false;
     this._expiring = false;
     this._runningSince = 0;
     this._highlightSince = 0;
     this._pendingHighlights = false;
     this._highlightRunOpts = null;
+    this._pendingResults = false;
+    this._pendingPlayback = false;
     this._pendingMatches = false;
     /** Next queued Matches run should force stream extract (Admin Match URL). */
     this._pendingForceStreamCheck = false;
     /** Admin saved a MainLive URL while this Matches run owned the browser. */
     this._pendingMainLiveExtract = false;
+    /** Queued MainLive retry should keep the admin force flag. */
+    this._pendingMainLiveForce = false;
     /** MainLive pages were already searched before the matches stream pass. */
     this._mainLiveExtractDone = false;
-    /** Read-only activity counter for in-flight MainLive extraction. */
+    /** In-flight MainLive extraction counter. Ownership itself is mainLiveRunning. */
     this._mainLiveExtractActive = 0;
+    this._heavyJobActive = {
+      matches: false,
+      highlights: false,
+      results: false,
+      playback: false,
+      news: false,
+      mainLive: false,
+    };
     this._drainingQueued = false;
     this.lastDiscoveryAt = null;
     this.lastDiscoverySummary = null;
@@ -116,6 +138,33 @@ class Pipeline {
     this.monitoring = monitoring || null;
   }
 
+  _buildEncryptedDelivery(args) {
+    try {
+      return { ok: true, delivery: buildDeliveryBundle(args) };
+    } catch (err) {
+      if (!isDeliveryEncryptionError(err)) throw err;
+      logger.error('Matches delivery encryption failed — keeping previous delivery', {
+        error: err.code || err.message,
+      });
+      return { ok: false, reason: err.code || err.message, delivery: null };
+    }
+  }
+
+  _hungJobPastGrace(job) {
+    const sinceByJob = {
+      matches: this._runningSince,
+      highlights: this._highlightSince,
+      results: this._resultsSince,
+      playback: this._playbackSince,
+      news: this._newsSince,
+      mainLive: this._mainLiveSince,
+    };
+    const started = Number(sinceByJob[job]) || 0;
+    if (!started) return false;
+    const graceMs = Math.max(15000, Number(this.env.PIPELINE_LOCK_GRACE_MS || 30000));
+    return Date.now() - started > this._jobMaxRunMs() + graceMs;
+  }
+
   _jobMaxRunMs() {
     return Math.max(
       5 * 60 * 1000,
@@ -127,6 +176,198 @@ class Pipeline {
    * Clear job locks left true after OOM/crash/hang so highlight and news
    * are not starved forever behind a dead highlightRunning flag.
    */
+  _requestJobCancel(label) {
+    this._jobCancel = this._jobCancel || {};
+    this._jobCancel[label] = true;
+    if (label === 'pipeline' && this._activeStreamEngine) {
+      this._activeStreamEngine.abortRequested = true;
+    }
+    if (this.browser && typeof this.browser.closeOpenPages === 'function') {
+      const owner =
+        label === 'pipeline'
+          ? 'matches'
+          : label === 'highlight'
+            ? 'highlights'
+            : label === 'highlight_playback'
+              ? 'playback'
+              : label;
+      this.browser.closeOpenPages({ owner }).catch(() => {});
+    }
+  }
+
+  /** Close Chrome only when this job is the remaining browser owner. */
+  async _closeBrowserForJob(job) {
+    if (!this.browser) return false;
+    if (
+      this._otherHeavyJobActive(job) ||
+      (job !== 'mainLive' && this.mainLiveRunning) ||
+      (typeof this.browser.canCloseBrowser === 'function' && !this.browser.canCloseBrowser())
+    ) {
+      logger.info('Skip Chrome close — another job still owns the browser', { job });
+      if (typeof this.browser.closeOpenPages === 'function') {
+        await this.browser.closeOpenPages({ owner: job }).catch(() => {});
+      }
+      return false;
+    }
+    try {
+      await this.browser.close({ owner: job });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  hasLiveExtractDemand() {
+    if (this.running) return true;
+    const matches = this.cache.getDelivery('matches')?.matches;
+    if (!Array.isArray(matches)) return false;
+    return matches.some((match) => {
+      if (!match || match.status === 'END') return false;
+      const mins = minutesUntilKickoff(match.kickoff);
+      return (
+        mins != null &&
+        mins <= STREAM_EXTRACT_LEAD_MIN &&
+        mins > -STREAM_SEARCH_STOP_AFTER_MIN
+      );
+    });
+  }
+
+  /**
+   * One heavy job at a time. Playback may nest highlight discovery while it
+   * already owns the slot. Matches may nest MainLive extraction while Matches
+   * already owns Chrome. Every other pair of jobs conflicts.
+   */
+  _heavyJobConflict(job, { allowPlaybackOwner = false, allowMatchesOwner = false } = {}) {
+    if (job !== 'matches' && this.running) {
+      if (!(allowMatchesOwner && job === 'mainLive')) return 'matches';
+    }
+    if (job !== 'highlights' && this.highlightRunning) return 'highlights';
+    if (job !== 'results' && this.resultsRunning) return 'results';
+    if (job !== 'news' && this.newsRunning) return 'news';
+    if (job !== 'playback' && this.playbackRunning) {
+      if (!(allowPlaybackOwner && job === 'highlights')) return 'playback';
+    }
+    if (job !== 'mainLive' && this.mainLiveRunning) return 'mainLive';
+    return null;
+  }
+
+  _heavyJobHeld(job) {
+    if (job === 'matches') return Boolean(this.running);
+    if (job === 'highlights') return Boolean(this.highlightRunning);
+    if (job === 'results') return Boolean(this.resultsRunning);
+    if (job === 'playback') return Boolean(this.playbackRunning);
+    if (job === 'news') return Boolean(this.newsRunning);
+    if (job === 'mainLive') return Boolean(this.mainLiveRunning);
+    return false;
+  }
+
+  /** Admin MainLive extraction cannot nest under another heavy job. */
+  _mainLiveExtractBlocked() {
+    return Boolean(
+      this.running ||
+        this.highlightRunning ||
+        this.resultsRunning ||
+        this.newsRunning ||
+        this.playbackRunning ||
+        this.mainLiveRunning
+    );
+  }
+
+  /** Synchronous check-and-set. Call again after every await before starting work. */
+  _acquireHeavyJob(job, opts = {}) {
+    if (this._heavyJobHeld(job)) return { ok: false, reason: 'already_running', conflict: job };
+    const conflict = this._heavyJobConflict(job, opts);
+    if (conflict) return { ok: false, reason: conflict, conflict };
+    if (job === 'matches') {
+      this.running = true;
+      this._runningSince = Date.now();
+    } else if (job === 'highlights') {
+      this.highlightRunning = true;
+      this._highlightSince = Date.now();
+    } else if (job === 'results') {
+      this.resultsRunning = true;
+      this._resultsSince = Date.now();
+    } else if (job === 'playback') {
+      this.playbackRunning = true;
+      this._playbackSince = Date.now();
+    } else if (job === 'news') {
+      this.newsRunning = true;
+      this._newsSince = Date.now();
+    } else if (job === 'mainLive') {
+      this.mainLiveRunning = true;
+      this._mainLiveSince = Date.now();
+    } else {
+      return { ok: false, reason: 'unknown_job', conflict: null };
+    }
+    this._heavyJobActive[job] = true;
+    if (this.browser && typeof this.browser.holdBrowser === 'function') {
+      this.browser.holdBrowser(job);
+      if (typeof this.browser.beginBrowserTask === 'function') this.browser.beginBrowserTask(job);
+    }
+    return { ok: true, reason: null, conflict: null };
+  }
+
+  _heavyJobNameForLock(label) {
+    if (label === 'pipeline') return 'matches';
+    if (label === 'highlight') return 'highlights';
+    if (label === 'highlight_playback') return 'playback';
+    return label;
+  }
+
+  _jobStillOwnsResources(job) {
+    if (this._heavyJobActive?.[job]) return true;
+    return Boolean(this.browser?._holds?.has?.(job));
+  }
+
+  /** Release only this job's lock. Never clear another owner's flag. */
+  _releaseHeavyJob(job) {
+    if (this._heavyJobActive) this._heavyJobActive[job] = false;
+    if (this.browser && typeof this.browser.releaseHold === 'function') {
+      this.browser.releaseHold(job);
+    }
+    if (job === 'matches') {
+      this.running = false;
+      this._runningSince = 0;
+      return;
+    }
+    if (job === 'highlights') {
+      this.highlightRunning = false;
+      this._highlightSince = 0;
+      return;
+    }
+    if (job === 'results') {
+      this.resultsRunning = false;
+      this._resultsSince = 0;
+      return;
+    }
+    if (job === 'playback') {
+      this.playbackRunning = false;
+      this._playbackSince = 0;
+      return;
+    }
+    if (job === 'news') {
+      this.newsRunning = false;
+      this._newsSince = 0;
+      return;
+    }
+    if (job === 'mainLive') {
+      this.mainLiveRunning = false;
+      this._mainLiveSince = 0;
+    }
+  }
+
+  _otherHeavyJobActive(job) {
+    return Boolean(this._heavyJobConflict(job));
+  }
+
+  async _waitWhileNewsRunning(maxMs = 180000) {
+    const waitStarted = Date.now();
+    while (this.newsRunning && Date.now() - waitStarted < maxMs) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    return !this.newsRunning;
+  }
+
   _clearStuckJobLocks() {
     const maxMs = this._jobMaxRunMs();
     const now = Date.now();
@@ -136,33 +377,76 @@ class Pipeline {
       ['playbackRunning', '_playbackSince', 'highlight_playback'],
       ['resultsRunning', '_resultsSince', 'results'],
       ['newsRunning', '_newsSince', 'news'],
+      ['mainLiveRunning', '_mainLiveSince', 'mainLive'],
     ];
     for (const [flag, sinceKey, label] of locks) {
       if (!this[flag]) continue;
+      const job = this._heavyJobNameForLock(label);
       const started = Number(this[sinceKey]) || 0;
       if (!started) {
+        if (this._jobStillOwnsResources(job)) {
+          this[sinceKey] = now;
+          logger.warn('Stale lock recovery', {
+            lock: label,
+            job: label,
+            previousTimestamp: null,
+            ageSec: null,
+            reason: 'missing_timestamp_owner_active',
+            maxRuntimeMs: maxMs,
+          });
+          continue;
+        }
         logger.warn('Stale lock recovery', {
           lock: label,
+          job: label,
           previousTimestamp: null,
           ageSec: null,
           reason: 'orphan_no_timestamp',
           maxRuntimeMs: maxMs,
         });
-        this[flag] = false;
-        this[sinceKey] = 0;
+        this._releaseHeavyJob(job);
         continue;
       }
       const ageMs = now - started;
       if (ageMs > maxMs) {
+        const graceMs = Math.max(
+          15000,
+          Number(this.env.PIPELINE_LOCK_GRACE_MS || 30000)
+        );
         logger.warn('Stale lock recovery', {
           lock: label,
+          job: label,
           previousTimestamp: new Date(started).toISOString(),
           ageSec: Math.round(ageMs / 1000),
           reason: 'exceeded_max_runtime',
           maxRuntimeMs: maxMs,
+          ownerActive: this._jobStillOwnsResources(job),
         });
-        this[flag] = false;
-        this[sinceKey] = 0;
+        this._requestJobCancel(label);
+        if (ageMs > maxMs + graceMs) {
+          logger.warn('Stale lock still held after cancel grace — waiting for owner cleanup', {
+            lock: label,
+            job: label,
+            ageSec: Math.round(ageMs / 1000),
+            ownerActive: this._jobStillOwnsResources(job),
+            recovery: this._jobStillOwnsResources(job)
+              ? 'process_restart_required'
+              : 'owner_cleanup',
+          });
+          const otherBusy =
+            (label !== 'pipeline' && this.running) ||
+            (label !== 'highlight' && this.highlightRunning) ||
+            (label !== 'highlight_playback' && this.playbackRunning) ||
+            (label !== 'results' && this.resultsRunning) ||
+            (label !== 'news' && this.newsRunning) ||
+            (label !== 'mainLive' && this.mainLiveRunning);
+          // Retire Chrome only for the sole stale owner. Never release the lock
+          // while that owner may still be using shared resources.
+          if (!otherBusy && this.browser && typeof this.browser.close === 'function') {
+            logger.warn('Closing Chrome so the stale owner can exit', { job: label });
+            this.browser.close({ owner: job, force: true, retire: true }).catch(() => {});
+          }
+        }
       }
     }
   }
@@ -183,6 +467,10 @@ class Pipeline {
       highlightRunning: Boolean(this.highlightRunning),
       playbackRunning: Boolean(this.playbackRunning),
       newsRunning: Boolean(this.newsRunning),
+      mainLiveRunning: Boolean(this.mainLiveRunning),
+      hungJobRequiresRestart: ['matches', 'highlights', 'results', 'playback', 'news', 'mainLive'].some(
+        (job) => this._heavyJobActive?.[job] && this._hungJobPastGrace(job)
+      ),
       locks: {
         pipeline: {
           active: Boolean(this.running),
@@ -203,6 +491,11 @@ class Pipeline {
           active: Boolean(this.newsRunning),
           since: this._newsSince || null,
           ageSec: lockAge(this._newsSince),
+        },
+        mainLive: {
+          active: Boolean(this.mainLiveRunning),
+          since: this._mainLiveSince || null,
+          ageSec: lockAge(this._mainLiveSince),
         },
       },
       pending: {
@@ -252,23 +545,52 @@ class Pipeline {
     this._mainLiveExtractActive = Math.max(0, (Number(this._mainLiveExtractActive) || 0) - 1);
   }
 
+  /**
+   * Take the shared heavy-job lock and Chrome hold before MainLive uses the browser.
+   * Matches may nest this call while it already owns the slot. Admin extraction may not.
+   * Nested Matches extraction releases only the MainLive hold. A standalone run drains
+   * the queue after release so the next job cannot start in the ownership gap.
+   */
+  async _withMainLiveOwnership(work, { allowMatchesOwner = false } = {}) {
+    const nested = Boolean(allowMatchesOwner && this.running);
+    const gate = this._acquireHeavyJob('mainLive', { allowMatchesOwner: nested });
+    if (!gate.ok) {
+      this._pendingMainLiveExtract = true;
+      return { queued: true, reason: gate.conflict || gate.reason || 'heavy_job_running' };
+    }
+    this._beginMainLiveExtract();
+    try {
+      return await work();
+    } finally {
+      this._endMainLiveExtract();
+      this._releaseHeavyJob('mainLive');
+      if (!nested) {
+        await this._drainQueuedJobs().catch((err) => {
+          logger.error('Queued job drain failed', { error: err.message });
+        });
+        if (!this._otherHeavyJobActive('mainLive')) {
+          await this._closeBrowserForJob('mainLive');
+        } else if (this.browser && typeof this.browser.closeIfIdle === 'function') {
+          await this.browser.closeIfIdle().catch(() => {});
+        }
+      }
+    }
+  }
+
   async retryPendingMainLiveExtracts({ actor = 'scraper', force = false } = {}) {
-    const {
-      needsMainLiveExtract,
-      matchUrlEntries,
-      urlExtractPlan,
-    } = require('../admin/services/mainLiveExtractPolicy');
-    const { extractMainLiveStreams } = require('../admin/services/mainLiveExtract');
     const mainLive = this.admin?.mainLive;
     if (!mainLive || !this.admin?.publish) {
       return { attempted: 0, found: 0 };
     }
-    this._beginMainLiveExtract();
-    try {
-      return await this._retryPendingMainLiveExtractsLocked({ actor, force });
-    } finally {
-      this._endMainLiveExtract();
+    const owned = await this._withMainLiveOwnership(
+      () => this._retryPendingMainLiveExtractsLocked({ actor, force }),
+      { allowMatchesOwner: Boolean(this.running) }
+    );
+    if (owned?.queued) {
+      if (force) this._pendingMainLiveForce = true;
+      return { attempted: 0, found: 0, queued: true, reason: owned.reason };
     }
+    return owned;
   }
 
   async _retryPendingMainLiveExtractsLocked({ actor = 'scraper', force = false } = {}) {
@@ -432,10 +754,14 @@ class Pipeline {
       extras
     );
     const { payload: cached } = this.cache.saveGenerated(payload);
-    const delivery = buildDeliveryBundle({
+    const encrypted = this._buildEncryptedDelivery({
       matchesPayload: cached,
       highlights: extras.highlights,
     });
+    if (!encrypted.ok) {
+      return { ok: false, reason: encrypted.reason, restored: liveRemote.length };
+    }
+    const delivery = encrypted.delivery;
     this.cache.saveDeliveryBundle(delivery);
     logger.info('Restored matches from GitHub', {
       restored: liveRemote.length,
@@ -566,10 +892,14 @@ class Pipeline {
       }
 
       const { payload: cached } = this.cache.saveGenerated(payload);
-      const delivery = buildDeliveryBundle({
+      const encrypted = this._buildEncryptedDelivery({
         matchesPayload: cached,
         highlights: extras.highlights,
       });
+      if (!encrypted.ok) {
+        return { ok: false, reason: encrypted.reason, removed: sync.removedExpired };
+      }
+      const delivery = encrypted.delivery;
       const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
       let github = { uploaded: false, reason: 'local_unchanged', feeds: {} };
       try {
@@ -603,33 +933,31 @@ class Pipeline {
     }
 
     this._clearStuckJobLocks();
-    if (this.running) {
+    // expireStaleMatches() awaited above. Recheck and acquire with no further await.
+    const matchesGate = this._acquireHeavyJob('matches');
+    if (!matchesGate.ok) {
       // Admin Match URL / force extract must not be dropped while a cycle is mid-flight.
       this._pendingMatches = true;
       if (forceStreamCheck) this._pendingForceStreamCheck = true;
-      logger.warn('Pipeline skip', { reason: 'already_running', queued: true });
-      return { ok: false, reason: 'already_running', queued: true };
+      const reason =
+        matchesGate.conflict === 'matches'
+          ? 'already_running'
+          : matchesGate.conflict === 'highlights'
+            ? 'highlight_running'
+            : matchesGate.conflict === 'news'
+              ? 'news_running'
+              : matchesGate.conflict === 'playback'
+                ? 'playback_running'
+                : matchesGate.conflict === 'mainLive'
+                  ? 'main_live_running'
+                  : 'results_running';
+      logger.warn('Pipeline skip', { reason, queued: true });
+      return { ok: false, reason, queued: true };
     }
-    // Never share Chromium / heavy work with the highlight job on 1GB hosts.
-    // Queue Matches so drain runs it before any lower-priority job.
-    if (this.highlightRunning) {
-      this._pendingMatches = true;
-      if (forceStreamCheck) this._pendingForceStreamCheck = true;
-      logger.warn('Pipeline skip', { reason: 'highlight_running', queued: true });
-      return { ok: false, reason: 'highlight_running', queued: true };
-    }
-    if (this.newsRunning) {
-      this._pendingMatches = true;
-      if (forceStreamCheck) this._pendingForceStreamCheck = true;
-      logger.warn('Pipeline skip', { reason: 'news_running', queued: true });
-      return { ok: false, reason: 'news_running', queued: true };
-    }
-
-    this.running = true;
-    this._runningSince = Date.now();
+    this._jobCancel = { ...(this._jobCancel || {}), pipeline: false };
     this._mainLiveExtractDone = false;
     const startedAt = Date.now();
-    logEvent(events.SCRAPER_START, 'Pipeline start');
+    logEvent(events.SCRAPER_START, 'Pipeline start', { job: 'matches' });
 
     try {
       if (!readExistingMatches(this.cache).length) {
@@ -731,6 +1059,8 @@ class Pipeline {
         scraperMonitor,
         onMatchUpdated: (match) => this._persistMatchProgress(match, progressMeta),
       });
+      this._activeStreamEngine = engine;
+      if (this._jobCancel?.pipeline) engine.abortRequested = true;
 
       // MainLive has few rows. Search those pages before matches.json so the
       // shared browser is not held by the larger feed first.
@@ -844,6 +1174,7 @@ class Pipeline {
         {
           configOrigin: config.origin,
           sources: sourceNames,
+          sourcesDoc: config.sources || null,
         },
         extras
       );
@@ -864,10 +1195,20 @@ class Pipeline {
       }
 
       const { changed, payload: cached } = this.cache.saveGenerated(payload);
-      const delivery = buildDeliveryBundle({
+      const encrypted = this._buildEncryptedDelivery({
         matchesPayload: cached,
         highlights: extras.highlights || [],
+        sourcesDoc: config.sources || null,
       });
+      if (!encrypted.ok) {
+        this.lastRun = {
+          ok: false,
+          reason: encrypted.reason,
+          at: new Date().toISOString(),
+        };
+        return { ok: false, reason: encrypted.reason, previous: cached };
+      }
+      const delivery = encrypted.delivery;
       const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
       let githubResult = { uploaded: false, reason: 'local_unchanged', feeds: {} };
       try {
@@ -917,7 +1258,7 @@ class Pipeline {
           error: err.message,
         });
         try {
-          await this.browser?.close();
+          await this.browser?.closeOpenPages?.({ owner: 'matches' });
         } catch {
           // next scrape launches a fresh browser
         }
@@ -932,30 +1273,35 @@ class Pipeline {
       };
       return { ok: false, reason: err.message, kept };
     } finally {
-      this.running = false;
-      this._runningSince = 0;
+      this._releaseHeavyJob('matches');
+      this._activeStreamEngine = null;
+      if (this._jobCancel) this._jobCancel.pipeline = false;
       await this._drainQueuedJobs().catch((err) => {
         logger.error('Queued job drain failed', { error: err.message });
       });
+      logger.info('Pipeline end', {
+        job: 'matches',
+        durationMs: Date.now() - startedAt,
+      });
       const queuedMainLive = this._pendingMainLiveExtract;
+      const queuedMainLiveForce = Boolean(this._pendingMainLiveForce);
       const mainLiveAlreadyRan = this._mainLiveExtractDone;
       this._pendingMainLiveExtract = false;
+      this._pendingMainLiveForce = false;
       this._mainLiveExtractDone = false;
       if (queuedMainLive || !mainLiveAlreadyRan) {
         await this.retryPendingMainLiveExtracts({
           actor: queuedMainLive ? 'admin' : 'scraper',
-          force: Boolean(queuedMainLive),
+          force: queuedMainLiveForce || Boolean(queuedMainLive),
         }).catch((err) => {
           logger.warn('MainLive extract retry failed', { error: err.message });
         });
       }
-      // Only tear down Chromium when no other scrape owns it
-      if (!this.highlightRunning) {
-        try {
-          await this.browser.close();
-        } catch {
-          // ignore
-        }
+      // Drain may already have started the next owner. Close Chrome only if idle.
+      if (!this._otherHeavyJobActive('matches')) {
+        await this._closeBrowserForJob('matches');
+      } else if (typeof this.browser.closeIfIdle === 'function') {
+        await this.browser.closeIfIdle().catch(() => {});
       }
     }
   }
@@ -1243,14 +1589,23 @@ class Pipeline {
       {
         configOrigin: meta.configOrigin || 'runtime',
         sources: meta.sources || [],
+        sourcesDoc: meta.sourcesDoc || null,
       },
       extras
     );
     const { payload: cached } = this.cache.saveGenerated(payload);
-    const delivery = buildDeliveryBundle({
+    const encrypted = this._buildEncryptedDelivery({
       matchesPayload: cached,
       highlights: extras.highlights,
+      sourcesDoc: meta.sourcesDoc || null,
     });
+    if (!encrypted.ok) {
+      logger.warn('Immediate delivery encryption failed — previous delivery kept', {
+        reason: encrypted.reason,
+      });
+      return;
+    }
+    const delivery = encrypted.delivery;
     const { previous: prevDelivery } = this.cache.saveDeliveryBundle(delivery);
     try {
       // uploadJsonIfChanged → PUT only when content changed
@@ -1368,6 +1723,11 @@ class Pipeline {
       logger.info('Peak football window — skip Highlights (no backlog)');
       return { ok: false, reason: 'peak_window' };
     }
+    if (!force && this.hasLiveExtractDemand()) {
+      this._queueHighlights({ force, slot });
+      logger.info('Live match extraction window — defer Highlights');
+      return { ok: false, reason: 'live_extract', queued: true };
+    }
     if (this.highlightRunning) {
       logger.warn('Highlight job already running — skip overlapping run');
       return { ok: false, reason: 'already_running' };
@@ -1387,9 +1747,39 @@ class Pipeline {
       logger.warn('News job active — queue highlight job');
       return { ok: false, reason: 'news_running', queued: true };
     }
+    if (this.resultsRunning) {
+      this._queueHighlights({ force, slot });
+      logger.warn('Results job active — queue highlight job');
+      return { ok: false, reason: 'results_running', queued: true };
+    }
+    if (this.mainLiveRunning) {
+      this._queueHighlights({ force, slot });
+      logger.warn('MainLive extraction active — queue highlight job');
+      return { ok: false, reason: 'main_live_running', queued: true };
+    }
 
-    this.highlightRunning = true;
-    this._highlightSince = Date.now();
+    const highlightGate = this._acquireHeavyJob('highlights', {
+      allowPlaybackOwner: Boolean(fromPlaybackMonitor),
+    });
+    if (!highlightGate.ok) {
+      if (highlightGate.reason === 'already_running') {
+        logger.warn('Highlight job already running — skip overlapping run');
+        return { ok: false, reason: 'already_running' };
+      }
+      this._queueHighlights({ force, slot });
+      const reason =
+        highlightGate.conflict === 'matches'
+          ? 'pipeline_running'
+          : highlightGate.conflict === 'playback'
+            ? 'playback_running'
+            : highlightGate.conflict === 'news'
+              ? 'news_running'
+              : highlightGate.conflict === 'mainLive'
+                ? 'main_live_running'
+                : 'results_running';
+      logger.warn('Heavy job active — queue highlight job', { reason });
+      return { ok: false, reason, queued: true };
+    }
     const startedAt = Date.now();
 
     logEvent(events.SCRAPER_START, 'Highlight scraper started', {
@@ -1493,11 +1883,7 @@ class Pipeline {
           });
           if (this.admin?.sources) this.admin.sources.recordError(cfg.name, err.message);
           feedResults[feedKey] = { ok: false, reason: 'scrape_failed', error: err.message };
-          try {
-            await this.browser.close();
-          } catch {
-            // ignore
-          }
+          await this._closeBrowserForJob('highlights');
           continue;
         }
 
@@ -1633,17 +2019,12 @@ class Pipeline {
       return { ok: false, reason: err.message };
     } finally {
       if (trackMorning) markMorningFeed('highlights', { fresh: morningFresh });
-      this.highlightRunning = false;
-      this._highlightSince = 0;
+      this._releaseHeavyJob('highlights');
       await this._drainQueuedJobs().catch((err) => {
         logger.error('Queued job drain failed', { error: err.message });
       });
-      if (!this.running && !this.playbackRunning) {
-        try {
-          await this.browser.close();
-        } catch {
-          // ignore
-        }
+      if (!this._otherHeavyJobActive('highlights')) {
+        await this._closeBrowserForJob('highlights');
       }
     }
   }
@@ -1770,21 +2151,62 @@ class Pipeline {
       logger.info('Peak football window — skip highlight playback check');
       return { ok: false, reason: 'peak_window' };
     }
+    if (!force && this.hasLiveExtractDemand()) {
+      this._pendingPlayback = true;
+      logger.info('Live match extraction window — defer highlight playback check');
+      return { ok: false, reason: 'live_extract', deferred: true, queued: true };
+    }
     if (this.playbackRunning) {
       logger.warn('Highlight playback monitor already running — skip overlapping run');
       return { ok: false, reason: 'already_running' };
     }
+    if (this.running || this.resultsRunning || this.highlightRunning || this.mainLiveRunning) {
+      this._pendingPlayback = true;
+      logger.info('Heavy job active — defer highlight playback check', {
+        running: this.running,
+        resultsRunning: this.resultsRunning,
+        highlightRunning: this.highlightRunning,
+        mainLiveRunning: this.mainLiveRunning,
+      });
+      return { ok: false, reason: 'heavy_job_running', deferred: true, queued: true };
+    }
     if (this.newsRunning) {
       const idle = await this._waitForHighlightChromeSlot(180000);
-      if (!idle || this.newsRunning) {
-        logger.warn('News job active — skip highlight playback check');
-        return { ok: false, reason: 'news_running' };
+      // The wait yields. Matches or another heavy job may have started meanwhile.
+      if (!idle || this.newsRunning || this._heavyJobConflict('playback')) {
+        this._pendingPlayback = true;
+        logger.warn('News wait ended — defer highlight playback check', {
+          newsRunning: this.newsRunning,
+          running: this.running,
+          resultsRunning: this.resultsRunning,
+          highlightRunning: this.highlightRunning,
+        });
+        return { ok: false, reason: 'news_running', deferred: true, queued: true };
       }
+    }
+    if (!force && this.hasLiveExtractDemand()) {
+      this._pendingPlayback = true;
+      logger.info('Live match extraction window — defer highlight playback check');
+      return { ok: false, reason: 'live_extract', deferred: true, queued: true };
+    }
+
+    const playbackGate = this._acquireHeavyJob('playback');
+    if (!playbackGate.ok) {
+      if (playbackGate.reason === 'already_running') {
+        logger.warn('Highlight playback monitor already running — skip overlapping run');
+        return { ok: false, reason: 'already_running' };
+      }
+      this._pendingPlayback = true;
+      logger.info('Heavy job active — defer highlight playback check', {
+        running: this.running,
+        resultsRunning: this.resultsRunning,
+        highlightRunning: this.highlightRunning,
+        conflict: playbackGate.conflict,
+      });
+      return { ok: false, reason: 'heavy_job_running', deferred: true, queued: true };
     }
 
     const plan = monitorPlanForHour(hour == null ? toYangonHour() : hour);
-    this.playbackRunning = true;
-    this._playbackSince = Date.now();
     const startedAt = Date.now();
     let usedBrowser = false;
 
@@ -1797,11 +2219,11 @@ class Pipeline {
           retryDelayMs: Number(this.env.HIGHLIGHT_PLAYBACK_RETRY_DELAY_MS || 400),
           readFeeds: async () => this._readHighlightMonitorFeeds(),
           checkPlayable: (highlight) => checkHighlightPlayable(highlight),
-          liveBusy: async () => Boolean(this.running),
+          liveBusy: async () => Boolean(this.running) || this.hasLiveExtractDemand(),
           recoveryBlocked: async () => {
             if (this.running) return true;
             if (!this._highlightMonitorMemoryOk()) return true;
-            if (this.resultsRunning || this.highlightRunning || this.newsRunning) {
+            if (this.resultsRunning || this.highlightRunning || this.newsRunning || this.mainLiveRunning) {
               const idle = await this._waitForHighlightChromeSlot(180000);
               if (!idle) return true;
             }
@@ -1859,12 +2281,8 @@ class Pipeline {
           writeFeeds: (feeds, meta) => this._writeRecoveredHighlightFeeds(feeds, meta),
           closeBrowser: async () => {
             if (!usedBrowser) return;
-            if (this.running || this.highlightRunning) return;
-            try {
-              await this.browser.close();
-            } catch {
-              // ignore
-            }
+            if (this.running || this.highlightRunning || this.resultsRunning || this.newsRunning || this.mainLiveRunning) return;
+            await this._closeBrowserForJob('playback');
           },
         },
         { when: new Date() }
@@ -1903,14 +2321,9 @@ class Pipeline {
       logEvent(events.SCRAPER_ERROR, 'Highlight playback monitor failed', { error: err.message });
       return { ok: false, reason: err.message };
     } finally {
-      this.playbackRunning = false;
-      this._playbackSince = 0;
-      if (usedBrowser && !this.running && !this.highlightRunning) {
-        try {
-          await this.browser.close();
-        } catch {
-          // ignore
-        }
+      this._releaseHeavyJob('playback');
+      if (usedBrowser && !this._otherHeavyJobActive('playback')) {
+        await this._closeBrowserForJob('playback');
       }
       await this._drainQueuedJobs().catch((err) => {
         logger.error('Queued job drain failed', { error: err.message });
@@ -1920,7 +2333,7 @@ class Pipeline {
 
   async _waitForHighlightChromeSlot(maxMs = 180000) {
     const start = Date.now();
-    while (this.resultsRunning || this.highlightRunning || this.newsRunning) {
+    while (this.resultsRunning || this.highlightRunning || this.newsRunning || this.mainLiveRunning) {
       if (this.running) return false;
       if (Date.now() - start >= maxMs) return false;
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -1942,7 +2355,9 @@ class Pipeline {
           this.running ||
           this.highlightRunning ||
           this.playbackRunning ||
-          this.newsRunning
+          this.resultsRunning ||
+          this.newsRunning ||
+          this.mainLiveRunning
         ) {
           return;
         }
@@ -1970,6 +2385,31 @@ class Pipeline {
           continue;
         }
 
+        // Queued MainLive extraction is live work. Run it before lower-priority
+        // scrapers, and do not start it while another heavy job still owns Chrome.
+        if (this._pendingMainLiveExtract) {
+          const force = Boolean(this._pendingMainLiveForce);
+          this._pendingMainLiveExtract = false;
+          this._pendingMainLiveForce = false;
+          logger.info('Running queued MainLive extraction', { force });
+          const mainLiveResult = await this.retryPendingMainLiveExtracts({
+            actor: force ? 'admin' : 'scraper',
+            force,
+          });
+          if (mainLiveResult?.queued) {
+            this._pendingMainLiveExtract = true;
+            if (force) this._pendingMainLiveForce = true;
+            return;
+          }
+          continue;
+        }
+
+        // A live extract window still belongs to Matches. Leave lower jobs queued
+        // and stop this drain so a deferred job cannot spin the loop.
+        if (this.hasLiveExtractDemand()) {
+          return;
+        }
+
         // Highlights (only outside peak)
         if (!isFootballPeakWindow()) {
           if (this._pendingHighlights) {
@@ -1995,6 +2435,20 @@ class Pipeline {
           this._pendingNews = false;
           logger.info('Running queued news job');
           await this.runNews({ fromDrain: true });
+          continue;
+        }
+
+        if (this._pendingResults) {
+          this._pendingResults = false;
+          logger.info('Running queued results job');
+          await this.runResults();
+          continue;
+        }
+
+        if (this._pendingPlayback) {
+          this._pendingPlayback = false;
+          logger.info('Running queued highlight playback check');
+          await this.monitorHighlightPlayback({ force: false });
           continue;
         }
         return;
@@ -2043,7 +2497,7 @@ class Pipeline {
     const github = await this.github.uploadJsonIfChanged(this.github.paths.results, next, {
       previousLocal: previous,
       feedKey: 'results',
-      allowEmpty: true,
+      allowEmpty: false,
     });
     logger.info('Results realigned to matches.json', {
       kept: next.count,
@@ -2065,16 +2519,49 @@ class Pipeline {
       return { ok: false, reason: 'already_running' };
     }
     this._clearStuckJobLocks();
+    if (this.hasLiveExtractDemand()) {
+      this._pendingResults = true;
+      logger.info('Live match extraction window — defer results');
+      return { ok: false, reason: 'live_extract', deferred: true, queued: true };
+    }
+    if (this.running || this.highlightRunning || this.playbackRunning || this.mainLiveRunning) {
+      this._pendingResults = true;
+      logger.info('Heavy job active — defer results', {
+        running: this.running,
+        highlightRunning: this.highlightRunning,
+        playbackRunning: this.playbackRunning,
+        mainLiveRunning: this.mainLiveRunning,
+      });
+      return { ok: false, reason: 'heavy_job_running', deferred: true, queued: true };
+    }
     if (this.newsRunning) {
       logger.info('News job active — wait before results');
-      const waitStarted = Date.now();
-      while (this.newsRunning && Date.now() - waitStarted < 180000) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-      }
-      if (this.newsRunning) {
+      const newsIdle = await this._waitWhileNewsRunning(180000);
+      // The wait yields. Matches or playback may have started before Results owns the slot.
+      if (!newsIdle || this.newsRunning) {
+        this._pendingResults = true;
         logger.warn('News job still active — defer results');
-        return { ok: false, reason: 'deferred', deferred: true };
+        return { ok: false, reason: 'deferred', deferred: true, queued: true };
       }
+    }
+    if (this.resultsRunning) {
+      return { ok: false, reason: 'already_running' };
+    }
+    if (this.hasLiveExtractDemand()) {
+      this._pendingResults = true;
+      logger.info('Live match extraction window — defer results');
+      return { ok: false, reason: 'live_extract', deferred: true, queued: true };
+    }
+    if (this.running || this.highlightRunning || this.playbackRunning || this.newsRunning || this.mainLiveRunning) {
+      this._pendingResults = true;
+      logger.info('Heavy job active — defer results', {
+        running: this.running,
+        highlightRunning: this.highlightRunning,
+        playbackRunning: this.playbackRunning,
+        newsRunning: this.newsRunning,
+        mainLiveRunning: this.mainLiveRunning,
+      });
+      return { ok: false, reason: 'heavy_job_running', deferred: true, queued: true };
     }
     const { createResultsPipeline } = require('./results/resultsPipeline');
     if (!this._resultsPipeline) {
@@ -2084,8 +2571,21 @@ class Pipeline {
         github: this.github,
       });
     }
-    this.resultsRunning = true;
-    this._resultsSince = Date.now();
+    const resultsGate = this._acquireHeavyJob('results');
+    if (!resultsGate.ok) {
+      if (resultsGate.reason === 'already_running') {
+        return { ok: false, reason: 'already_running' };
+      }
+      this._pendingResults = true;
+      logger.info('Heavy job active — defer results', {
+        conflict: resultsGate.conflict,
+        running: this.running,
+        highlightRunning: this.highlightRunning,
+        playbackRunning: this.playbackRunning,
+        newsRunning: this.newsRunning,
+      });
+      return { ok: false, reason: 'heavy_job_running', deferred: true, queued: true };
+    }
     try {
       const config = await this.configLoader.load(true);
       this.normalizer.reload({
@@ -2101,7 +2601,9 @@ class Pipeline {
           Boolean(
             this.running ||
               this.highlightRunning ||
-              this.newsRunning
+              this.playbackRunning ||
+              this.newsRunning ||
+              this.mainLiveRunning
           ),
       });
       this.lastResultsRun = {
@@ -2120,8 +2622,7 @@ class Pipeline {
       markMorningFeed('results', { fresh: false });
       return { ok: false, reason: err.message };
     } finally {
-      this.resultsRunning = false;
-      this._resultsSince = 0;
+      this._releaseHeavyJob('results');
       await this._drainQueuedJobs().catch((err) => {
         logger.error('Queued job drain failed', { error: err.message });
       });
@@ -2154,9 +2655,11 @@ class Pipeline {
     }
     if (
       this.running ||
+      this.hasLiveExtractDemand() ||
       this.highlightRunning ||
       this.resultsRunning ||
       this.playbackRunning ||
+      this.mainLiveRunning ||
       (!fromDrain && this._drainingQueued)
     ) {
       this._queueNews();
@@ -2165,13 +2668,24 @@ class Pipeline {
         highlightRunning: this.highlightRunning,
         resultsRunning: this.resultsRunning,
         playbackRunning: this.playbackRunning,
+        mainLiveRunning: this.mainLiveRunning,
         drainingQueued: this._drainingQueued,
       });
       return { ok: false, reason: 'live_busy', queued: true };
     }
 
-    this.newsRunning = true;
-    this._newsSince = Date.now();
+    const newsGate = this._acquireHeavyJob('news');
+    if (!newsGate.ok) {
+      this._queueNews();
+      logger.warn('Live job active — queue news job', {
+        conflict: newsGate.conflict,
+        running: this.running,
+        highlightRunning: this.highlightRunning,
+        resultsRunning: this.resultsRunning,
+        playbackRunning: this.playbackRunning,
+      });
+      return { ok: false, reason: newsGate.reason === 'already_running' ? 'already_running' : 'live_busy', queued: true };
+    }
     const startedAt = Date.now();
     logger.info('News job started', { timezone: 'Asia/Yangon' });
 
@@ -2211,8 +2725,7 @@ class Pipeline {
       };
       return { ok: false, reason: err.message };
     } finally {
-      this.newsRunning = false;
-      this._newsSince = 0;
+      this._releaseHeavyJob('news');
       await this._drainQueuedJobs().catch((err) => {
         logger.error('Queued job drain failed', { error: err.message });
       });

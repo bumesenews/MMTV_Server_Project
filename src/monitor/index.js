@@ -73,8 +73,8 @@ function startMonitoring({ pipeline, env = process.env } = {}) {
   const onProtocolTimeout = (error, label) => {
     logger.warn(label, { error: error?.message || String(error) });
     const browser = pipeline?.browser;
-    if (browser && typeof browser.close === 'function') {
-      browser.close().catch(() => {});
+    if (browser && typeof browser.closeIfIdle === 'function') {
+      browser.closeIfIdle().catch(() => {});
     }
   };
 

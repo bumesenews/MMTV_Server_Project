@@ -6,11 +6,16 @@
 const http = require('http');
 const { DateTime } = require('luxon');
 
+const { logger } = require('../src/utils/logger');
+logger.silent = true;
+for (const transport of logger.transports || []) transport.silent = true;
+
 const { Pipeline } = require('../src/services/pipeline');
 const { createApp } = require('../src/app');
 const { buildLiveHealthSnapshot } = require('../src/services/liveHealthSnapshot');
 const { loadNewsConfig } = require('../src/news/config');
 const { evaluateResourceGuard, liveJobsBusy } = require('../src/news/resourceGuard');
+const { guardTestPipeline, installTestDouble, clearDiagnosticQueueFlags, assertRealJobsBlocked } = require('./testPipelineGuard');
 
 let passed = 0;
 let failed = 0;
@@ -37,6 +42,11 @@ function attachIdleMonitor(pipeline, running = false) {
 function idlePipeline() {
   const pipeline = new Pipeline({});
   attachIdleMonitor(pipeline, false);
+  guardTestPipeline(pipeline);
+  installTestDouble(pipeline, 'retryPendingMainLiveExtracts', async () =>
+    pipeline._withMainLiveOwnership(async () => ({ attempted: 0, found: 0 }))
+  );
+  clearDiagnosticQueueFlags(pipeline);
   return pipeline;
 }
 
@@ -183,6 +193,7 @@ async function run() {
   );
 
   const noMonitor = new Pipeline({});
+  guardTestPipeline(noMonitor);
   const invalidSnap = buildLiveHealthSnapshot(noMonitor, { now: NOW.toJSDate() });
   assert('missing DomainMonitor reports invalid snapshot', invalidSnap.liveStatusValid === false);
   const invalidSnapGuard = await guardFor({ ...invalidSnap, generatedAt: NOW.toISO() });
@@ -251,6 +262,8 @@ async function run() {
   idle._pendingMatches = true;
   const queued = idle.getRuntimeDiagnostics();
   assert('pending Matches queue is unchanged by health reads', queued.pending.matches === true);
+  // Diagnostics flags must not remain set when a later drain can run.
+  clearDiagnosticQueueFlags(idle);
 
   idle.admin = {
     mainLive: {
@@ -264,6 +277,14 @@ async function run() {
   const retry = await idle.retryPendingMainLiveExtracts({ actor: 'test' });
   assert('MainLive retry still returns the existing empty result', retry.attempted === 0);
   assert('MainLive activity counter clears after retry', idle._mainLiveExtractActive === 0);
+  let blockedJobs = true;
+  try {
+    await assertRealJobsBlocked(idle, ['run', 'runResults', 'runHighlights', 'runNews', 'monitorHighlightPlayback']);
+  } catch {
+    blockedJobs = false;
+  }
+  assert('guarded pipeline cannot start a real heavy job', blockedJobs === true);
+  clearDiagnosticQueueFlags(idle);
 
   const busyJobs = liveJobsBusy({ ...idleSnap, highlightRunning: true }, { now: NOW });
   assert('existing highlight busy detection still works', busyJobs.busy === true && busyJobs.reason === 'highlights_running');

@@ -107,7 +107,7 @@ async function main() {
     }
     server.close();
     try {
-      await pipeline.browser.close();
+      await pipeline.browser.close({ force: true, allowSharedRetire: true });
     } catch {
       // ignore
     }

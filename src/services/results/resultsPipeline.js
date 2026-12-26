@@ -54,7 +54,17 @@ function resultsHaveNewData(previous, next) {
   return hasDataChanged(previous, next);
 }
 
-function createResultsPipeline({ env = process.env, cache, github, fetchDay = fetchRecentResults } = {}) {
+function resultsFeedHasRows(payload) {
+  return Array.isArray(payload?.results) && payload.results.length > 0;
+}
+
+function createResultsPipeline({
+  env = process.env,
+  cache,
+  github,
+  fetchDay = fetchRecentResults,
+  resolvePage = resolveLiveResultsPage,
+} = {}) {
   return {
     async run({
       isHigherPriorityBusy = () => false,
@@ -62,6 +72,7 @@ function createResultsPipeline({ env = process.env, cache, github, fetchDay = fe
       matches = null,
       normalizer = null,
       sourceConfig = null,
+      allowEmpty = false,
     } = {}) {
       const nowDt = now && DateTime.isDateTime(now) ? now.setZone(ZONE) : nowYangon();
       const at = nowDt.toISO();
@@ -85,7 +96,7 @@ function createResultsPipeline({ env = process.env, cache, github, fetchDay = fe
       const status = readStatus(env);
       try {
         const configured = resolveResultsSource(sourceConfig);
-        const livePage = await resolveLiveResultsPage(configured.page, env);
+        const livePage = await resolvePage(configured.page, env);
         const source = { ...configured, page: livePage };
         logger.info('Results source', {
           stage: 'results',
@@ -102,6 +113,9 @@ function createResultsPipeline({ env = process.env, cache, github, fetchDay = fe
         const seen = new Set();
         for (const date of dates) {
           const rows = await fetchDay(date, env, source);
+          if (!Array.isArray(rows)) {
+            throw new Error('results_payload_malformed');
+          }
           for (const row of rows) {
             if (!allowed.has(row.date) || seen.has(row.id)) continue;
             seen.add(row.id);
@@ -122,13 +136,36 @@ function createResultsPipeline({ env = process.env, cache, github, fetchDay = fe
           });
         }
         const previous = cache?.getDelivery ? cache.getDelivery('results') : null;
-        if (cache?.saveDeliveryBundle) cache.saveDeliveryBundle({ results: payload });
+        if (!allowEmpty && resultsFeedHasRows(previous) && !resultsFeedHasRows(payload)) {
+          status.sourceStatus = 'ok';
+          status.lastRunAt = at;
+          status.lastRunStatus = 'empty_keep_previous';
+          status.count = previous.results.length;
+          status.lastError = { stage: 'fetch', message: 'empty_results_keep_previous', at };
+          status.dates = dates;
+          writeStatus(status, env);
+          logger.warn('Results scrape empty — keeping previous results', {
+            stage: 'results',
+            at,
+            kept: status.count,
+          });
+          return {
+            ok: false,
+            reason: 'empty_keep_previous',
+            preserved: true,
+            delivery: previous,
+            changed: false,
+          };
+        }
+        if (cache?.saveDeliveryBundle) {
+          cache.saveDeliveryBundle({ results: payload }, { allowEmptyResults: allowEmpty });
+        }
         let githubResult = { uploaded: false, reason: 'not_configured' };
         if (github?.uploadJsonIfChanged && github.paths?.results) {
           githubResult = await github.uploadJsonIfChanged(github.paths.results, payload, {
             previousLocal: previous,
             feedKey: 'results',
-            allowEmpty: true,
+            allowEmpty: Boolean(allowEmpty),
           });
         }
         status.sourceStatus = 'ok';

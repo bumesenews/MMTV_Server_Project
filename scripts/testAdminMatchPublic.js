@@ -2,6 +2,10 @@
  * Admin-match.json apply + public matches.json filter.
  * Run: node scripts/testAdminMatchPublic.js
  */
+const { logger } = require('../src/utils/logger');
+logger.silent = true;
+for (const transport of logger.transports || []) transport.silent = true;
+
 const { applyAdminEntryToFixture, upsertAdminEntry, emptyAdminMatchDoc } = require('../src/utils/adminMatch');
 const { needsMatchUrlDiscovery, applyAdminMatchUrl, applySourceDiscoveryResult, MATCH_URL_STATUS } = require('../src/utils/matchUrlDiscovery');
 const { toUtcUnixSeconds } = require('../src/utils/time');
@@ -18,6 +22,29 @@ function check(name, cond, detail) {
     failed += 1;
     console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
   }
+}
+
+const playbackHeaders = {
+  Referer: 'https://player.example/',
+  Origin: 'https://player.example',
+  'User-Agent': 'Mozilla/5.0 Test',
+};
+
+function autoStream(stream, referer = playbackHeaders.Referer) {
+  if (!stream || stream.manualId || String(stream.source || '').toLowerCase() === 'manual') return stream;
+  const headers = {
+    ...(stream.headers || stream.streamHeaders || {}),
+    Referer: stream.headers?.Referer || stream.streamHeaders?.Referer || referer,
+    'User-Agent': stream.headers?.['User-Agent'] || stream.streamHeaders?.['User-Agent'] || playbackHeaders['User-Agent'],
+  };
+  if (!headers.Origin && headers.Referer) {
+    try {
+      headers.Origin = new URL(headers.Referer).origin;
+    } catch {
+      headers.Origin = playbackHeaders.Origin;
+    }
+  }
+  return { ...stream, headers, streamHeaders: headers };
 }
 
 const fixture = {
@@ -44,7 +71,7 @@ console.log('\n=== TEST 1 Auto Match URL still applies ===');
     matchUrlStatus: MATCH_URL_STATUS.CONFIRMED,
     matchUrlSource: 'cakhia',
     sourcePages: { cakhia: 'https://cakhia.example/auto' },
-    streams: [{ source: 'cakhia', url: 'https://cdn.example/auto.m3u8', active: true, validation: { ok: true } }],
+    streams: [autoStream({ source: 'cakhia', url: 'https://cdn.example/auto.m3u8', active: true, validation: { ok: true } })],
     streamUrl: 'https://cdn.example/auto.m3u8',
     streamStatus: 'AVAILABLE',
   };
@@ -176,6 +203,7 @@ console.log('\n=== TEST 7 public matches.json strip ===');
   const payload = generateFlutterJson([
     {
       ...fixture,
+      kickoff: '2099-01-01T23:00:00.000+06:30',
       matchUrl: 'https://secret.example/page',
       matchUrlStatus: 'MATCH_URL_CONFIRMED',
       matchUrlAttempts: 3,
@@ -190,8 +218,10 @@ console.log('\n=== TEST 7 public matches.json strip ===');
       streams: [
         {
           source: 'cakhia',
+          name: 'HD',
+          quality: 'HD',
           url: 'https://cdn.example/ok.m3u8',
-          headers: { Referer: 'https://player.example/' },
+          headers: { ...playbackHeaders },
           active: true,
           validation: { ok: true },
           manualId: 'hidden',
@@ -201,9 +231,18 @@ console.log('\n=== TEST 7 public matches.json strip ===');
       streamStatus: 'AVAILABLE',
     },
   ]);
+  const prevDeliveryKey = process.env.STREAM_URL_ENCRYPTION_KEY;
+  process.env.STREAM_URL_ENCRYPTION_KEY = '0'.repeat(64);
   const delivery = formatMatchesDelivery(payload);
   const m = delivery.matches[0];
-  check('delivery stream kept', m.streamUrl === 'https://cdn.example/ok.m3u8');
+  const { decryptStreamUrl } = require('../src/utils/streamUrlCrypto');
+  check(
+    'delivery stream kept',
+    decryptStreamUrl(m.streamUrl, require('../src/utils/streamUrlCrypto').parseStreamUrlKey(process.env.STREAM_URL_ENCRYPTION_KEY)) ===
+      'https://cdn.example/ok.m3u8'
+  );
+  if (prevDeliveryKey == null) delete process.env.STREAM_URL_ENCRYPTION_KEY;
+  else process.env.STREAM_URL_ENCRYPTION_KEY = prevDeliveryKey;
   check('no matchUrl', !('matchUrl' in m));
   check('no matchUrlStatus', !('matchUrlStatus' in m));
   check('no sourcePages', !('sourcePages' in m));
@@ -276,11 +315,12 @@ console.log('\n=== TEST 9 public matches.json keeps m3u8 when only streamUrl is 
   const payload = generateFlutterJson([
     {
       ...fixture,
+      kickoff: '2099-01-01T23:00:00.000+06:30',
       streams: [],
       hasStreams: false,
       streamCount: 0,
       streamUrl: 'https://live2.example/channel15.m3u8',
-      streamHeaders: { Referer: 'https://ck.example/' },
+      streamHeaders: { Referer: 'https://ck.example/', 'User-Agent': playbackHeaders['User-Agent'] },
       streamStatus: 'AVAILABLE',
       matchUrl: 'https://cakhia.example/page',
     },
@@ -298,7 +338,7 @@ console.log('\n=== TEST 9 public matches.json keeps m3u8 when only streamUrl is 
     hasStreams: false,
     streamCount: 0,
     streamUrl: 'https://live2.example/channel15.m3u8',
-    streamHeaders: { Referer: 'https://ck.example/' },
+    streamHeaders: { Referer: 'https://ck.example/', 'User-Agent': playbackHeaders['User-Agent'] },
     streamStatus: 'AVAILABLE',
     matchUrl: 'https://cakhia.example/page',
   });
@@ -313,13 +353,14 @@ console.log('\n=== TEST 9 public matches.json keeps m3u8 when only streamUrl is 
   const noMatchUrlStream = generateFlutterJson([
     {
       ...fixture,
+      kickoff: '2099-01-01T23:00:00.000+06:30',
       matchUrl: null,
       streams: [
-        {
+        autoStream({
           source: 'cakhia',
           url: 'https://live2.example/extracted.m3u8',
           active: true,
-        },
+        }),
       ],
       streamUrl: 'https://live2.example/extracted.m3u8',
     },
@@ -373,7 +414,7 @@ console.log('\n=== TEST 10 public stream names use button/quality; quality key s
         sources: { cakhia: { matchUrl: 'https://cakhia.example/page', status: 'MATCH_URL_CONFIRMED' } },
       },
       streams: [
-        { source: 'cakhia', quality: 'HD ROY', url: 'https://cdn.example/a.m3u8', active: true },
+        autoStream({ source: 'cakhia', quality: 'HD ROY', url: 'https://cdn.example/a.m3u8', active: true }),
       ],
     },
   ]);
@@ -390,7 +431,7 @@ console.log('\n=== TEST 10 public stream names use button/quality; quality key s
       kickoff: '2099-01-01T23:00:00.000+06:30',
       status: 'LIVE',
       streams: [
-        { source: 'cakhia', name: 'JOHAN', url: 'https://cdn.example/a.m3u8', active: true },
+        autoStream({ source: 'cakhia', name: 'JOHAN', url: 'https://cdn.example/a.m3u8', active: true }),
       ],
       matchUrlSearch: {
         sources: {
@@ -417,12 +458,12 @@ console.log('\n=== TEST 10 public stream names use button/quality; quality key s
       kickoff: '2099-01-01T23:00:00.000+06:30',
       status: 'LIVE',
       streams: [
-        { source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8', active: true },
-        { source: 'cakhia', name: 'ROY HD', url: 'https://cdn.example/b.m3u8', active: true },
-        { source: 'xoilac', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', active: true },
-        { source: 'phut', name: 'ROY', url: 'https://cdn.example/a.m3u8', active: true },
-        { source: 'phut', name: 'JOHAN', url: 'https://cdn.example/d.m3u8', active: true },
-        { source: 'socolive', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', active: true },
+        autoStream({ source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8', active: true }),
+        autoStream({ source: 'cakhia', name: 'ROY HD', url: 'https://cdn.example/b.m3u8', active: true }),
+        autoStream({ source: 'xoilac', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', active: true }),
+        autoStream({ source: 'phut', name: 'ROY', url: 'https://cdn.example/a.m3u8', active: true }),
+        autoStream({ source: 'phut', name: 'JOHAN', url: 'https://cdn.example/d.m3u8', active: true }),
+        autoStream({ source: 'socolive', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', active: true }),
       ],
     },
   ]);
@@ -446,11 +487,11 @@ console.log('\n=== TEST 11 public streams keep source and one row per source+URL
     status: 'PREPARING_STREAM',
     streamUrl: sameUrl,
     streams: [
-      { source: 'cakhia', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://ck.example/' } },
-      { source: 'xoilac', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://xl.example/' } },
-      { source: 'socolive', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://soco.example/' } },
-      { source: 'cakhia', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://ck.example/dup/' } },
-      { source: 'cakhia', name: 'HD TOM', url: otherUrl, headers: { Referer: 'https://ck.example/' } },
+      autoStream({ source: 'cakhia', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://ck.example/' } }),
+      autoStream({ source: 'xoilac', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://xl.example/' } }),
+      autoStream({ source: 'socolive', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://soco.example/' } }),
+      autoStream({ source: 'cakhia', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://ck.example/dup/' } }),
+      autoStream({ source: 'cakhia', name: 'HD TOM', url: otherUrl, headers: { Referer: 'https://ck.example/' } }),
     ],
   });
   check('unique server names, one per website', pubDup.streams.length === 1);
@@ -476,7 +517,7 @@ console.log('\n=== TEST 11 public streams keep source and one row per source+URL
     awayTeam: 'B',
     streamUrl: 'ENC:v1:abc',
     streams: [
-      { source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8' },
+      autoStream({ source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8' }),
     ],
   });
   check(
@@ -489,18 +530,18 @@ console.log('\n=== TEST 11 public streams keep source and one row per source+URL
     matchId: 'as_roma_inter_milan_20260919',
     streamUrl: 'ENC:v1:roma',
     streams: [
-      { name: 'HD', url: 'ENC:v1:roma', active: true },
-      { source: 'cakhia', name: 'JOHAN', url: 'ENC:v1:roma', active: true },
-      { source: 'xoilac', name: 'JOHAN', url: 'ENC:v1:roma', active: true },
+      autoStream({ name: 'HD', url: 'ENC:v1:roma', active: true }),
+      autoStream({ source: 'cakhia', name: 'JOHAN', url: 'ENC:v1:roma', active: true }),
+      autoStream({ source: 'xoilac', name: 'JOHAN', url: 'ENC:v1:roma', active: true }),
     ],
   });
   const forest = toPublicMatch({
     matchId: 'nottingham_forest_coventry_city_20260919',
     streamUrl: 'ENC:v1:forest',
     streams: [
-      { name: 'HD', url: 'ENC:v1:forest', active: true },
-      { source: 'cakhia', name: 'ROY', url: 'ENC:v1:forest', active: true },
-      { source: 'xoilac', name: 'ROY', url: 'ENC:v1:forest', active: true },
+      autoStream({ name: 'HD', url: 'ENC:v1:forest', active: true }),
+      autoStream({ source: 'cakhia', name: 'ROY', url: 'ENC:v1:forest', active: true }),
+      autoStream({ source: 'xoilac', name: 'ROY', url: 'ENC:v1:forest', active: true }),
     ],
   });
   check('drops generic HD row', roma.streams.every((s) => s.name !== 'HD') && roma.streamCount === 1);
@@ -512,11 +553,11 @@ console.log('\n=== TEST 12 public stream aggregation (count, clone, manual, mult
 {
   const { mergeStreamLists } = require('../src/services/matchesSyncService');
   const { encryptStreamUrl } = require('../src/utils/streamUrlCrypto');
-  const headersA = { Referer: 'https://xl365.domainkqt.cc/', 'User-Agent': 'UA' };
-  const headersCakhia = { Referer: 'https://ck.example/', 'User-Agent': 'UA' };
-  const headersXoilac = { Referer: 'https://xl.example/', 'User-Agent': 'UA' };
-  const headersPhut = { Referer: 'https://phut.example/', 'User-Agent': 'UA' };
-  const headersSoco = { Referer: 'https://soco.example/', 'User-Agent': 'UA' };
+  const headersA = { Referer: 'https://xl365.domainkqt.cc/', Origin: 'https://xl365.domainkqt.cc', 'User-Agent': 'UA' };
+  const headersCakhia = { Referer: 'https://ck.example/', Origin: 'https://ck.example', 'User-Agent': 'UA' };
+  const headersXoilac = { Referer: 'https://xl.example/', Origin: 'https://xl.example', 'User-Agent': 'UA' };
+  const headersPhut = { Referer: 'https://phut.example/', Origin: 'https://phut.example', 'User-Agent': 'UA' };
+  const headersSoco = { Referer: 'https://soco.example/', Origin: 'https://soco.example', 'User-Agent': 'UA' };
 
   const seven = toPublicMatch({
     matchId: 'agg_seven',

@@ -314,21 +314,122 @@ class PuppeteerManager {
     this.browser = null;
     this.browserPid = null;
     this.pagesOpened = 0; // lifetime counter (for recycle)
-    this.openPages = 0; // currently open pages
+    this.openPages = 0; // reserved page slots, not browser.pages() length
+    this._slots = new Set();
     this.launching = null;
     this.closing = null;
     this._pageWaitQueue = [];
+    this._holds = new Set();
+    this._epoch = 1;
+    this._taskEpoch = 1;
+    this._taskOwner = null;
+    this._jobOwner = null;
+    this._ownerStack = [];
+    this._retired = false;
+  }
+
+  pageOwner() {
+    return this._jobOwner || this._taskOwner || null;
+  }
+
+  resolvePageOwner(owner) {
+    const key = String(owner || '').trim();
+    if (!key || key === 'extract') return this.pageOwner() || key || null;
+    return key;
+  }
+
+  holdBrowser(owner) {
+    const key = String(owner || '').trim();
+    if (key) this._holds.add(key);
+  }
+
+  releaseHold(owner) {
+    const key = String(owner || '').trim();
+    if (key) this._holds.delete(key);
+    if (key && this._jobOwner === key) {
+      this._jobOwner = this._ownerStack.pop() || null;
+      this._taskOwner = this._jobOwner;
+    }
+  }
+
+  canCloseBrowser() {
+    return this._holds.size === 0;
+  }
+
+  mainLiveOwnsBrowser() {
+    return this._holds.has('mainLive');
+  }
+
+  /** Hung-task retirement may proceed only when no other job still owns Chrome. */
+  canRetireBrowser() {
+    // MainLive is an active browser user even when it is the only holder.
+    // Idle restart is allowed only after that hold is released.
+    if (this.mainLiveOwnsBrowser()) return false;
+    return this._holds.size <= 1;
+  }
+
+  beginBrowserTask(owner) {
+    const key = String(owner || '').trim();
+    if (!key) return;
+    // Extract tasks inherit the active heavy-job owner. They are not a separate page owner.
+    if (key === 'extract') {
+      this._taskOwner = this.pageOwner() || 'extract';
+      this._taskEpoch = this._epoch;
+      this._retired = false;
+      return;
+    }
+    if (this._jobOwner && this._jobOwner !== key) this._ownerStack.push(this._jobOwner);
+    this._jobOwner = key;
+    this._taskOwner = key;
+    this._taskEpoch = this._epoch;
+    this._retired = false;
+  }
+
+  endBrowserTask(owner) {
+    if (this._taskEpoch !== this._epoch) return;
+    const key = String(owner || '').trim();
+    if (key === 'extract') {
+      this._taskOwner = this._jobOwner;
+      return;
+    }
+    if (!key || this._taskOwner === key) this._taskOwner = this._jobOwner;
+  }
+
+  assertBrowserTaskUsable() {
+    if (this._taskEpoch !== this._epoch || (this._retired && this._taskEpoch !== this._epoch)) {
+      const err = new Error('CHROME_TASK_RETIRED');
+      err.code = 'CHROME_TASK_RETIRED';
+      throw err;
+    }
+  }
+
+  isBrowserProcessAlive() {
+    const pid = this.browserPid || this._lastBrowserPid;
+    if (!pid) return Boolean(this.browser && this.browser.isConnected?.());
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      if (this._lastBrowserPid === pid) this._lastBrowserPid = null;
+      return false;
+    }
   }
 
   /**
    * Cap concurrent Puppeteer pages (default 2 on 1GB hosts).
    * Reserves a slot before the page is created to avoid races.
    */
+  reservedSlotCount() {
+    return this._slots.size;
+  }
+
   async acquirePageSlot() {
     for (;;) {
-      if (this.openPages < this.maxConcurrentPages) {
-        this.openPages += 1;
-        return;
+      if (this._slots.size < this.maxConcurrentPages) {
+        const slot = { held: true };
+        this._slots.add(slot);
+        this.openPages = this._slots.size;
+        return slot;
       }
       // eslint-disable-next-line no-await-in-loop
       await new Promise((resolve) => {
@@ -337,14 +438,17 @@ class PuppeteerManager {
     }
   }
 
-  releasePageSlot() {
-    this.openPages = Math.max(0, this.openPages - 1);
+  releasePageSlot(slot) {
+    if (slot) this._slots.delete(slot);
+    this.openPages = this._slots.size;
     const next = this._pageWaitQueue.shift();
     if (next) next();
   }
 
   /** Wake waiters after browser crash/disconnect so queues do not hang. */
   drainPageWaitQueue() {
+    for (const slot of this._slots) slot.held = false;
+    this._slots.clear();
     this.openPages = 0;
     const waiters = this._pageWaitQueue.splice(0);
     for (const resolve of waiters) resolve();
@@ -354,8 +458,63 @@ class PuppeteerManager {
     return Boolean(this.browser && this.browser.isConnected());
   }
 
+  mainLiveLaunchBlockedError() {
+    const err = new Error('CHROME_MAINLIVE_OWNED');
+    err.code = 'CHROME_MAINLIVE_OWNED';
+    err.blocked = true;
+    err.deferred = true;
+    return err;
+  }
+
+  /** Actual Chromium start. Tests replace this and never launch a real browser. */
+  launchBrowserProcess(launchOpts) {
+    return puppeteer.launch(launchOpts);
+  }
+
+  /**
+   * Unexpected disconnect. Keep MainLive ownership until that task releases it.
+   * The disconnected PID may be killed, but no replacement browser is launched here.
+   */
+  handleBrowserDisconnected() {
+    const pid = this.browserPid;
+    const mainLiveOwned = this.mainLiveOwnsBrowser();
+    logger.warn('Puppeteer browser disconnected', {
+      pid,
+      mainLiveOwned,
+      holds: [...this._holds],
+    });
+    this.browser = null;
+    this.browserPid = null;
+    this.pagesOpened = 0;
+    this.drainPageWaitQueue();
+    if (pid) {
+      this._lastBrowserPid = pid;
+      this.forceKillPid(pid);
+    }
+    if (mainLiveOwned) {
+      logger.warn('MainLive hold kept after Chrome disconnect — replacement launch stays blocked', {
+        holds: [...this._holds],
+      });
+    }
+  }
+
   async launch() {
+    this.assertBrowserTaskUsable();
+    if (this._retired) {
+      const err = new Error('CHROME_BROWSER_RETIRED');
+      err.code = 'CHROME_BROWSER_RETIRED';
+      throw err;
+    }
     if (this.browser && this.browser.isConnected()) return this.browser;
+    // MainLive owns the current task. Do not replace or kill that browser
+    // until the hold is released or retirement is proven safe.
+    if (this.mainLiveOwnsBrowser()) {
+      logger.warn('Skip browser launch — MainLive still owns Chrome', {
+        holds: [...this._holds],
+        connected: Boolean(this.browser && this.browser.isConnected()),
+      });
+      throw this.mainLiveLaunchBlockedError();
+    }
     if (this.launching) return this.launching;
 
     this.launching = (async () => {
@@ -435,7 +594,7 @@ class PuppeteerManager {
         try {
           const launchMs = Number(process.env.PUPPETEER_LAUNCH_TIMEOUT_MS || 20000);
           this.browser = await Promise.race([
-            puppeteer.launch(launchOpts),
+            this.launchBrowserProcess(launchOpts),
             new Promise((_, reject) => {
               setTimeout(
                 () =>
@@ -472,14 +631,7 @@ class PuppeteerManager {
       }
 
       this.browser.on('disconnected', () => {
-        logger.warn('Puppeteer browser disconnected', { pid: this.browserPid });
-        const pid = this.browserPid;
-        this.browser = null;
-        this.browserPid = null;
-        this.pagesOpened = 0;
-        this.drainPageWaitQueue();
-        // Best-effort orphan cleanup after unexpected disconnect
-        if (pid) this.forceKillPid(pid);
+        this.handleBrowserDisconnected();
       });
 
       this.pagesOpened = 0;
@@ -495,6 +647,19 @@ class PuppeteerManager {
   }
 
   async restart({ force = false } = {}) {
+    if (this.mainLiveOwnsBrowser()) {
+      logger.warn('Skip browser restart — MainLive still owns Chrome', {
+        holds: [...this._holds],
+        connected: Boolean(this.browser && this.browser.isConnected()),
+      });
+      throw this.mainLiveLaunchBlockedError();
+    }
+    if (this._holds.size > 1) {
+      logger.warn('Skip browser restart — Chrome is still owned', {
+        holds: [...this._holds],
+      });
+      return this.browser;
+    }
     if (!force && this.openPages > 0) {
       logger.warn('Skip browser restart — pages still open', {
         openPages: this.openPages,
@@ -505,12 +670,21 @@ class PuppeteerManager {
       openPages: this.openPages,
       pagesOpened: this.pagesOpened,
     });
-    await this.close();
+    await this.close({ force: true });
+    this._retired = false;
     return this.launch();
   }
 
   async ensureBrowser() {
+    this.assertBrowserTaskUsable();
     if (!this.browser || !this.browser.isConnected()) {
+      if (this.mainLiveOwnsBrowser()) {
+        logger.warn('Skip browser ensure — MainLive still owns Chrome', {
+          holds: [...this._holds],
+          connected: false,
+        });
+        throw this.mainLiveLaunchBlockedError();
+      }
       return this.launch();
     }
     // Recycle only when idle — never mid-scrape with open pages
@@ -569,13 +743,21 @@ class PuppeteerManager {
     page.__resourceBlockingEnabled = true;
   }
 
+  releaseSlotOnce(slot) {
+    if (!slot || slot.held !== true) return false;
+    slot.held = false;
+    this.releasePageSlot(slot);
+    return true;
+  }
+
   async newPage() {
-    await this.acquirePageSlot();
+    this.assertBrowserTaskUsable();
+    const slot = await this.acquirePageSlot();
     try {
-      return await this._createConfiguredPage();
+      return await this._createConfiguredPage(slot);
     } catch (err) {
+      this.releaseSlotOnce(slot);
       if (!isTargetClosedError(err) && !isProtocolTimeoutError(err)) {
-        this.releasePageSlot();
         throw err;
       }
       logger.warn(
@@ -585,30 +767,50 @@ class PuppeteerManager {
         { error: String(err.message || err).split('\n')[0] }
       );
       try {
-        await this.close();
-        return await this._createConfiguredPage();
+        await this.relaunchOwnedBrowser();
+        const retrySlot = await this.acquirePageSlot();
+        try {
+          return await this._createConfiguredPage(retrySlot);
+        } catch (err2) {
+          this.releaseSlotOnce(retrySlot);
+          throw err2;
+        }
       } catch (err2) {
-        this.releasePageSlot();
         throw err2;
       }
     }
   }
 
-  async _createConfiguredPage() {
+  /** Authorized relaunch for the active exclusive task after the current browser died. */
+  async relaunchOwnedBrowser() {
+    if (!this.canRetireBrowser()) {
+      const err = new Error('CHROME_OWNED_BY_ANOTHER_JOB');
+      err.code = 'CHROME_OWNED_BY_ANOTHER_JOB';
+      throw err;
+    }
+    await this.close({ force: true, retire: true });
+    this._retired = false;
+  }
+
+  async _createConfiguredPage(slot = { held: true }) {
     let page = null;
     try {
       const browser = await this.ensureBrowser();
       if (!browser?.isConnected()) {
         throw new Error('Protocol error (Target.createTarget): Target closed');
       }
+      this.assertBrowserTaskUsable();
       page = await browser.newPage();
       this.pagesOpened += 1;
       page.__slotHeld = true;
+      page.__slot = slot;
+      page.__taskOwner = this.pageOwner();
+      page.__taskEpoch = this._taskEpoch;
 
       page.once('close', () => {
         if (page.__slotHeld) {
           page.__slotHeld = false;
-          this.releasePageSlot();
+          this.releaseSlotOnce(page.__slot || slot);
         }
       });
 
@@ -794,15 +996,16 @@ class PuppeteerManager {
     try {
       if (!page.isClosed()) {
         await page.close(); // close event releases the slot
-      } else if (page.__slotHeld) {
+      }
+      if (page.__slotHeld) {
         page.__slotHeld = false;
-        this.releasePageSlot();
+        this.releaseSlotOnce(page.__slot);
       }
     } catch (err) {
       logger.debug('Page close failed', { error: err.message });
       if (page.__slotHeld) {
         page.__slotHeld = false;
-        this.releasePageSlot();
+        this.releaseSlotOnce(page.__slot);
       }
     }
   }
@@ -841,16 +1044,101 @@ class PuppeteerManager {
     }
   }
 
-  async close() {
+  /** Close temporary pages without shutting down a browser another task still needs. */
+  async closeOpenPages(options = {}) {
+    const owner = String(this.resolvePageOwner(options.owner || this.pageOwner()) || '').trim();
+    if (!this.browser || !this.browser.isConnected()) {
+      if (!owner || !this._holds.size || this.canCloseBrowser(owner)) this.drainPageWaitQueue();
+      return;
+    }
+    const pages = await this.browser.pages().catch(() => null);
+    if (!pages) {
+      logger.warn('Chrome page list failed — keeping openPages count', {
+        openPages: this.openPages,
+      });
+      return;
+    }
+    for (const page of pages || []) {
+      if (owner && page?.__taskOwner && page.__taskOwner !== owner) continue;
+      // Untagged pages belong to the current holder. A finishing job must not
+      // close them while another owner, including MainLive, still holds Chrome.
+      if (owner && !page?.__taskOwner && (!this._holds.has(owner) || this._holds.size > 1)) continue;
+      try {
+        await this.safeClosePage(page);
+      } catch (err) {
+        logger.debug('Page close failed during extraction stop', { error: err.message });
+      }
+    }
+    this.openPages = this._slots.size;
+    logger.info('Chrome pages closed after extraction stop', {
+      openPages: this.openPages,
+      owner: owner || null,
+    });
+  }
+
+  async closeIfIdle() {
+    if (this.openPages > 0 || this.launching || this._holds.size > 0) {
+      logger.info('Skip browser close — extraction still active', {
+        openPages: this.openPages,
+        holds: [...this._holds],
+      });
+      return false;
+    }
+    await this.close({ force: true });
+    logger.info('Chrome closed — extraction queue idle');
+    return true;
+  }
+
+  /**
+   * Retire a browser whose exclusive task is no longer safe to keep.
+   * The process is killed before a later task may launch a replacement.
+   */
+  async retireUnusableBrowser() {
+    if (!this.canRetireBrowser()) {
+      logger.warn('Skip browser retirement — active owner still using Chrome', {
+        holds: [...this._holds],
+      });
+      return false;
+    }
+    this._retired = true;
+    this._epoch += 1;
+    await this.close({ force: true });
+    const deadline = Date.now() + 5000;
+    while (this.isBrowserProcessAlive() && Date.now() < deadline) {
+      this.forceKillPid(this._lastBrowserPid || this.browserPid);
+      await sleep(100);
+    }
+    return !this.isBrowserProcessAlive();
+  }
+
+  async close(options = {}) {
+    const owner = String(options.owner || '').trim();
+    const force = options.force === true;
+    const retire = options.retire === true;
+    if (!force && !retire && !this.canCloseBrowser()) {
+      logger.info('Skip browser close — Chrome is still owned', {
+        owner: owner || null,
+        holds: [...this._holds],
+      });
+      return false;
+    }
+    if ((force || retire) && !this.canRetireBrowser() && options.allowSharedRetire !== true) {
+      logger.info('Skip browser retirement — another owner still holds Chrome', {
+        owner: owner || null,
+        holds: [...this._holds],
+      });
+      return false;
+    }
     if (this.closing) return this.closing;
     if (!this.browser && !this.browserPid) {
       await this.killOrphanChromium();
-      return;
+      return true;
     }
 
     this.closing = (async () => {
       const pid = this.browserPid;
       const browser = this.browser;
+      this._lastBrowserPid = pid;
       this.browser = null;
       this.browserPid = null;
       this.pagesOpened = 0;
@@ -883,6 +1171,7 @@ class PuppeteerManager {
         } catch {
           // process already dead — good
         }
+        if (!this.isBrowserProcessAlive()) this._lastBrowserPid = null;
       }
 
       await this.killOrphanChromium();
@@ -893,6 +1182,7 @@ class PuppeteerManager {
     } finally {
       this.closing = null;
     }
+    return true;
   }
 }
 
@@ -952,26 +1242,62 @@ class PuppeteerTaskQueue {
     this.active = 0;
     this.maxActiveSeen = 0;
     this.pending = [];
+    this.current = null;
+    this._seq = 0;
   }
 
   run(fn) {
     return new Promise((resolve, reject) => {
-      this.pending.push({ fn, resolve, reject });
+      this.pending.push({
+        id: ++this._seq,
+        fn,
+        resolve,
+        reject,
+        released: false,
+        abandoned: false,
+      });
       this.pump();
     });
+  }
+
+  release(job) {
+    if (!job || job.released) return false;
+    job.released = true;
+    if (this.current === job) this.current = null;
+    this.active = Math.max(0, this.active - 1);
+    this.pump();
+    return true;
+  }
+
+  /**
+   * Release a hung slot only after the original browser process is confirmed dead.
+   * The abandoned task may settle later, but it must not decrement the queue again.
+   */
+  abandonCurrent(reason = 'hung_task') {
+    if (!this.current || this.current.released) return false;
+    this.current.abandoned = true;
+    this.current.abandonReason = reason;
+    return this.release(this.current);
   }
 
   pump() {
     while (this.active < this.concurrency && this.pending.length) {
       const job = this.pending.shift();
       this.active += 1;
+      this.current = job;
       this.maxActiveSeen = Math.max(this.maxActiveSeen, this.active);
       Promise.resolve()
         .then(() => job.fn())
-        .then(job.resolve, job.reject)
+        .then(
+          (value) => {
+            if (!job.abandoned) job.resolve(value);
+          },
+          (err) => {
+            if (!job.abandoned) job.reject(err);
+          }
+        )
         .finally(() => {
-          this.active -= 1;
-          this.pump();
+          this.release(job);
         });
     }
   }
@@ -997,8 +1323,76 @@ function getGlobalPuppeteerQueue() {
   return globalPuppeteerQueue;
 }
 
-function runExclusivePuppeteerTask(fn) {
-  return getGlobalPuppeteerQueue().run(fn);
+function runExclusivePuppeteerTask(fn, browser = null, owner = null) {
+  return getGlobalPuppeteerQueue().run(async () => {
+    if (browser && typeof browser.beginBrowserTask === 'function') {
+      browser.beginBrowserTask(owner || browser._taskOwner || 'extract');
+    }
+    try {
+      return await fn();
+    } finally {
+      if (browser && typeof browser.endBrowserTask === 'function') {
+        browser.endBrowserTask(owner || 'extract');
+      }
+    }
+  });
+}
+
+/**
+ * After timeout cleanup fails, retire the browser and release the queue only
+ * when the original process is confirmed unusable. A live process keeps the
+ * queue blocked so a second Chrome session cannot overlap the hung task.
+ */
+async function recoverHungExclusiveTask(browser, work, { settleMs = 10000 } = {}) {
+  const queue = getGlobalPuppeteerQueue();
+  const canRetire =
+    typeof browser?.canRetireBrowser === 'function'
+      ? browser.canRetireBrowser()
+      : typeof browser?.canCloseBrowser === 'function'
+        ? browser.canCloseBrowser()
+        : true;
+  if (browser && !canRetire) {
+    return { recovered: false, retired: false, abandoned: false, blocked: true };
+  }
+  let retired = false;
+  if (browser && typeof browser.retireUnusableBrowser === 'function') {
+    retired = await browser.retireUnusableBrowser();
+  } else if (browser && typeof browser.close === 'function') {
+    await browser.close({ force: true });
+    retired = typeof browser.isBrowserProcessAlive === 'function' ? !browser.isBrowserProcessAlive() : true;
+  }
+  const tracked = Promise.resolve(work).then(
+    () => true,
+    () => true
+  );
+  try {
+    await withTimeoutForRecovery(tracked, settleMs);
+    return { recovered: true, retired, abandoned: false };
+  } catch {
+    const alive =
+      browser && typeof browser.isBrowserProcessAlive === 'function'
+        ? browser.isBrowserProcessAlive()
+        : false;
+    if (!retired || alive) {
+      return { recovered: false, retired, abandoned: false, blocked: true };
+    }
+    const abandoned = queue.abandonCurrent('hung_after_browser_retire');
+    return { recovered: abandoned, retired, abandoned, blocked: !abandoned };
+  }
+}
+
+async function withTimeoutForRecovery(promise, ms) {
+  let timer = null;
+  try {
+    await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('CHROME_RECOVERY_TIMEOUT')), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 module.exports = {
@@ -1018,6 +1412,7 @@ module.exports = {
   puppeteerConcurrency,
   getGlobalPuppeteerQueue,
   runExclusivePuppeteerTask,
+  recoverHungExclusiveTask,
   PuppeteerTaskQueue,
   gotoMatchPage,
 };

@@ -13,7 +13,12 @@ const {
   findDuplicate,
   matchKey,
 } = require('../src/services/highlightMonitor');
+const { logger } = require('../src/utils/logger');
+logger.silent = true;
+for (const transport of logger.transports || []) transport.silent = true;
+
 const { Pipeline } = require('../src/services/pipeline');
+const { guardTestPipeline, installPlaybackGateDouble, assertRealJobsBlocked } = require('./testPipelineGuard');
 
 let passed = 0;
 let failed = 0;
@@ -235,6 +240,9 @@ function makeDeps(overrides = {}) {
   console.log('\n=== overlap and live protection ===');
   {
     const pipeline = new Pipeline({ PIPELINE_MAX_RUN_MS: String(20 * 60 * 1000) });
+    guardTestPipeline(pipeline);
+    await assertRealJobsBlocked(pipeline);
+    installPlaybackGateDouble(pipeline);
     pipeline.playbackRunning = true;
     pipeline._playbackSince = Date.now();
     const overlap = await pipeline.monitorHighlightPlayback({ force: true, hour: 7 });
