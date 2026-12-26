@@ -19,8 +19,10 @@ function assertNewsChannel(config) {
 }
 
 function formatNewsMessage(article) {
-  const title = article.originalTitle || article.title;
-  const summary = article.originalSummary || article.summary || '';
+  const myanmarTitle = String(article?.myanmarTitle || '').trim();
+  const myanmarSummary = String(article?.myanmarSummary || '').trim();
+  const title = myanmarTitle || article.originalTitle || article.title;
+  const summary = myanmarSummary || article.originalSummary || article.summary || '';
   return [
     '⚽ Football News',
     '',

@@ -236,6 +236,19 @@ async function run() {
       formatNewsMessage(standard).includes(standard.url)
   );
   assert(
+    'Telegram message prefers Myanmar title and summary when present',
+    formatNewsMessage({
+      ...standard,
+      myanmarTitle: 'မြန်မာခေါင်းစဉ်',
+      myanmarSummary: 'မြန်မာအကျဉ်း',
+    }).includes('မြန်မာခေါင်းစဉ်') &&
+      formatNewsMessage({
+        ...standard,
+        myanmarTitle: 'မြန်မာခေါင်းစဉ်',
+        myanmarSummary: 'မြန်မာအကျဉ်း',
+      }).includes('မြန်မာအကျဉ်း')
+  );
+  assert(
     'Telegram never uses monitoring chat',
     telegramMock.calls.every((call) => call.chatId === 'news-channel' && call.chatId !== 'monitor-chat')
   );
