@@ -16,6 +16,10 @@ const {
   sanitizeSourcePages,
 } = require('../utils/matchUrlDiscovery');
 const { finalizeStreamList, isManualStream } = require('../utils/streamCloneCleanup');
+const {
+  stripRetiredStreamingMatch,
+  RETIRED_STREAMING_SOURCE_NAMES,
+} = require('../sources/matchStreamSites');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -88,12 +92,7 @@ const { selectUniqueNamedStreams } = require('../utils/streamServerName');
 
 const STREAM_SOURCE_LABELS = {
   cakhia: 'Cakhia',
-  xoilac: 'Xoilac',
   socolive: 'Socolive',
-  phut: 'Phut',
-  '90phut': 'Phut',
-  mitomtm: 'Mitom',
-  mitom: 'Mitom',
   manual: 'Manual',
 };
 
@@ -102,7 +101,7 @@ const SOURCE_NAME_TOKENS = new Set(
     ...Object.keys(STREAM_SOURCE_LABELS),
     ...Object.values(STREAM_SOURCE_LABELS),
     'stream',
-    '90phut',
+    ...RETIRED_STREAMING_SOURCE_NAMES,
   ].map((s) => String(s).toLowerCase())
 );
 
@@ -241,7 +240,7 @@ function generateFlutterJson(matches, meta = {}, extras = {}) {
   const sourceConfigs = publishSourceConfigs(meta);
   const cleanedMatches = (matches || []).map((raw) => {
     // Status from kickoff windows (Scheduled / PREPARING_STREAM / LIVE / END)
-    const m = enrichMatchState(raw);
+    const m = stripRetiredStreamingMatch(enrichMatchState(raw));
     const ended = String(m.status || '') === 'END';
     const streamStatus =
       m.streamStatus ||
@@ -472,6 +471,7 @@ function toPublicStream(stream) {
 /** Flutter GitHub matches.json — fixture + stream only (no Match URL / admin / debug). */
 function toPublicMatch(match, meta = {}) {
   if (!match) return match;
+  match = stripRetiredStreamingMatch(match);
   const sourceConfigs = publishSourceConfigs(meta);
   if (String(match.status || '') === 'END') {
     const ended = {};

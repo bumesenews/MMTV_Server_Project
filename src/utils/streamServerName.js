@@ -1,6 +1,8 @@
+const { RETIRED_STREAMING_SOURCE_NAMES } = require('../sources/matchStreamSites');
+
 const SOURCE_TOKENS = new Set(
-  ['cakhia', 'xoilac', 'socolive', 'phut', '90phut', 'mitomtm', 'mitom', 'manual', 'stream'].map(
-    (s) => s.toLowerCase()
+  ['cakhia', 'socolive', 'manual', 'stream', ...RETIRED_STREAMING_SOURCE_NAMES].map((s) =>
+    s.toLowerCase()
   )
 );
 

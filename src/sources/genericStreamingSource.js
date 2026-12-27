@@ -6,8 +6,8 @@ const { formatDate, nowYangon } = require('../utils/time');
 
 /**
  * Config-driven streaming source.
- * List discovery: Axios once → extract truc-tiep URLs → match FotMob fixtures;
- * Puppeteer fallback for Cloudflare/empty HTML (memory-optimized browser).
+ * List discovery: Axios once → extract truc-tiep URLs → match FotMob fixtures.
+ * Chrome runs only after the other website also failed to supply Match URLs.
  * Stream URLs: axios HTML first, puppeteer-core fallback.
  */
 class GenericStreamingSource extends BaseStreamingSource {
@@ -33,16 +33,20 @@ class GenericStreamingSource extends BaseStreamingSource {
   /**
    * Efficient path for 15–20 FotMob fixtures: one list fetch, URL extract, 3-layer match.
    */
-  async discoverMatchesForFixtures(fixtures = []) {
+  async discoverMatchesForFixtures(fixtures = [], options = {}) {
     return this.withRetries(async () => {
       logEvent(events.SCRAPER_START, `${this.name} multi-match discover start`, {
         source: this.name,
         fixtures: (fixtures || []).length,
+        allowPuppeteer: options.allowPuppeteer !== false,
+        puppeteerOnly: Boolean(options.puppeteerOnly),
       });
       return this.multiMatch.discoverForFixtures({
         listUrls: this.scheduleUrls(),
         fixtures,
         config: this.config,
+        allowPuppeteer: options.allowPuppeteer,
+        puppeteerOnly: options.puppeteerOnly,
       });
     }, 'discoverMatchesForFixtures');
   }

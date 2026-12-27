@@ -261,7 +261,7 @@ const withPages = svc.create({
   status: 'Scheduled',
   matchUrls: [
     { url: 'https://example.com/match/one', source: 'cakhia' },
-    { url: 'https://example.com/match/two', source: 'xoilac' },
+    { url: 'https://example.com/match/two', source: 'socolive' },
   ],
 });
 const published = svc.toDeliveryPayload();
@@ -288,7 +288,7 @@ assert.throws(
     svc.update(withPages.matchId, {
       matchUrls: [
         { url: 'https://example.com/match/retry', source: 'cakhia' },
-        { url: 'https://example.com/match/retry', source: 'xoilac' },
+        { url: 'https://example.com/match/retry', source: 'socolive' },
       ],
     }),
   /already on this match/

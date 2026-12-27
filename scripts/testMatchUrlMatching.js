@@ -90,7 +90,7 @@ function scoreUrl(fotmob, url, entryExtra = {}) {
 console.log('\n=== Match URL parsing ===');
 {
   const withId =
-    'https://mitomtm.cc/truc-tiep/kashima-antlers-vs-nagoya-grampus-luc-1600-ngay-15-08-2026';
+    'https://cakhiazcl.tv/truc-tiep/kashima-antlers-vs-nagoya-grampus-luc-1600-ngay-15-08-2026';
   const parsed = parseStreamUrl(withId);
   assert('6. URL with random ID parses teams/date/time', parsed.ok === true, JSON.stringify({
     home: parsed.homeTeam,
@@ -227,7 +227,7 @@ console.log('\n=== Matching identity (home + away + date + kickoff) ===');
 
 {
   const url =
-    'https://xoilacxtn.tv/truc-tiep/inter-vs-juventus-luc-2000-ngay-15-08-2026/';
+    'https://cakhiazcl.tv/truc-tiep/inter-vs-juventus-luc-2000-ngay-15-08-2026/';
   const parsed = parseStreamUrl(url);
   const fotmob = fotmobFromParsed(parsed, {
     homeTeam: 'Inter',
@@ -261,7 +261,7 @@ console.log('\n=== Matching identity (home + away + date + kickoff) ===');
 
 {
   const url =
-    'https://xoilacxtn.tv/truc-tiep/malaysia-vs-viet-nam-luc-2000-ngay-16-08-2026/';
+    'https://socolivezbc.tv/truc-tiep/malaysia-vs-viet-nam-luc-2000-ngay-16-08-2026/';
   const parsed = parseStreamUrl(url);
   const fotmob = fotmobFromParsed(parsed, {
     homeTeam: 'Malaysia',
@@ -344,7 +344,7 @@ console.log('\n=== Matching identity (home + away + date + kickoff) ===');
 
 {
   const url =
-    'https://xoilacxtn.tv/truc-tiep/fc-basel-1893-vs-barcelona-luc-2130-ngay-16-08-2026/';
+    'https://cakhiazcl.tv/truc-tiep/fc-basel-1893-vs-barcelona-luc-2130-ngay-16-08-2026/';
   const parsed = parseStreamUrl(url);
   const fotmob = fotmobFromParsed(parsed, {
     homeTeam: 'Basel',
@@ -535,7 +535,8 @@ console.log('\n=== Match URL discovery timing (−60 / −50 / −40 / −30) ==
   assert('1. Match URL found at −60m saved as CONFIRMED', m.matchUrlStatus === MATCH_URL_STATUS.CONFIRMED && m.matchUrl);
   assert(
     '1b. After −60m hit, Today page is not searched again',
-    needsMatchUrlDiscovery(m, 'cakhia', kickSec - 45 * 60) === false
+    needsMatchUrlDiscovery(m, 'cakhia', kickSec - 45 * 60) === false &&
+      needsMatchUrlDiscovery(m, 'socolive', kickSec - 45 * 60) === false
   );
   assert('1c. matchUrlSource is cakhia', m.matchUrlSource === 'cakhia');
 
@@ -681,7 +682,7 @@ console.log('\n=== Match URL discovery timing (−60 / −50 / −40 / −30) ==
   );
   const mixed = applySourceDiscoveryResult(
     exhausted,
-    'xoilac',
+    'socolive',
     null,
     { id: 't30', attempt: 1 },
     new Date((kickSec - 20 * 60) * 1000).toISOString()
@@ -689,7 +690,7 @@ console.log('\n=== Match URL discovery timing (−60 / −50 / −40 / −30) ==
   assert(
     '4j. Overall status stays PENDING while another source is still searching',
     mixed.matchUrlStatus === MATCH_URL_STATUS.PENDING &&
-      mixed.matchUrlSearch.sources.xoilac.status === MATCH_URL_STATUS.PENDING
+      mixed.matchUrlSearch.sources.socolive.status === MATCH_URL_STATUS.PENDING
   );
 }
 
@@ -711,28 +712,17 @@ console.log('\n=== Independent sources + duplicate candidates ===');
   });
 
   let m = applySourceDiscoveryResult({ ...fixtureBase }, 'cakhia', hit('cakhiazvm.tv'), { id: 't60', attempt: 1 }, 't1');
-  m = applySourceDiscoveryResult(m, 'mitomtm', null, { id: 't60', attempt: 1 }, 't1');
-  m = applySourceDiscoveryResult(m, 'xoilac', null, { id: 't60', attempt: 1 }, 't1');
-  m = applySourceDiscoveryResult(m, 'socolive', hit('socolivepp.tv'), { id: 't60', attempt: 1 }, 't1');
   assert(
-    '14. Found sources stop; unresolved sources still due at −50m',
+    '14. A saved automatic Match URL stops search on every website',
     needsMatchUrlDiscovery(m, 'cakhia', kickSec - 50 * 60) === false &&
-      needsMatchUrlDiscovery(m, 'socolive', kickSec - 50 * 60) === false &&
-      needsMatchUrlDiscovery(m, 'mitomtm', kickSec - 50 * 60) === true &&
-      needsMatchUrlDiscovery(m, 'xoilac', kickSec - 50 * 60) === true
+      needsMatchUrlDiscovery(m, 'socolive', kickSec - 50 * 60) === false
   );
 
-  m = applySourceDiscoveryResult(m, 'xoilac', null, { id: 't50', attempt: 2 }, 't2');
-  m = applySourceDiscoveryResult(m, 'xoilac', null, { id: 't40', attempt: 3 }, 't3');
-  m = applySourceDiscoveryResult(m, 'xoilac', null, { id: 't30', attempt: 4 }, 't4');
-  for (let n = 4; n < MATCH_URL_MAX_ATTEMPTS; n += 1) {
-    m = applySourceDiscoveryResult(m, 'xoilac', null, { id: 't30', attempt: n + 1 }, 'tx');
-  }
   assert(
-    '15. One source FAILED while others remain FOUND',
-    m.matchUrlSearch.sources.xoilac.status === MATCH_URL_STATUS.FAILED &&
-      m.matchUrlSearch.sources.cakhia.status === MATCH_URL_STATUS.CONFIRMED &&
-      Boolean(m.matchUrl)
+    '15. Saved automatic Match URL stays confirmed and the other website stays idle',
+    m.matchUrlSearch.sources.cakhia.status === MATCH_URL_STATUS.CONFIRMED &&
+      Boolean(m.matchUrl) &&
+      needsMatchUrlDiscovery(m, 'socolive', kickSec - 30 * 60) === false
   );
 
   const entries = [

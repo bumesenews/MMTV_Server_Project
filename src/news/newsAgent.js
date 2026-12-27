@@ -7,6 +7,7 @@ const { classifyArticle } = require('./classifier');
 const { summarizeArticle, translationEnabled } = require('./summarizer');
 const { enrichArticleSummary, enrichArticleImage, needsLongerSummary, needsFullerMyanmar } = require('./articleBody');
 const { qualityCheck } = require('./qualityCheck');
+const { isPubliclyPublishable } = require('./retention');
 const { evaluateResourceGuard } = require('./resourceGuard');
 const { publishLocalNews } = require('./newsPublisher');
 const { queueBreakingNotification } = require('./notificationQueue');
@@ -114,9 +115,9 @@ async function recheckLivePriority({
   return { ...guard, allowed: true, stage };
 }
 
-function persistCompletedArticles(articleStore, stored) {
+function persistCompletedArticles(articleStore, stored, now) {
   if (stored.length > 0) {
-    articleStore.upsertMany(stored);
+    articleStore.upsertMany(stored, { now });
   }
 }
 
@@ -128,8 +129,9 @@ function pausedTickResult({
   reason,
   stage,
   collected,
-}) {
-  persistCompletedArticles(articleStore, stored);
+  now,
+} = {}) {
+  persistCompletedArticles(articleStore, stored, now);
   store.markRun({
     paused: true,
     reason,
@@ -155,7 +157,14 @@ function pausedTickResult({
   };
 }
 
-async function processOneArticle(raw, { config, store, retryQueue, log, httpPost, httpGet }) {
+function translationHoldStatus(summary, quality) {
+  if (summary?.translationStatus === 'ai_failed_kept_original') return 'ai_failed_kept_original';
+  if (quality?.needsReview) return 'needs_review';
+  if (summary?.translationStatus === 'ok' && quality && quality.ok === false) return 'needs_review';
+  return null;
+}
+
+async function processOneArticle(raw, { config, store, retryQueue, log, httpPost, httpGet, sleepFn }) {
   const duplicate = store.findDuplicate(raw);
   if (duplicate.duplicate) {
     return { status: 'duplicate', reason: duplicate.reason, id: raw.id };
@@ -181,6 +190,7 @@ async function processOneArticle(raw, { config, store, retryQueue, log, httpPost
     config,
     policy: config.sourcePolicies[article.source],
     httpPost,
+    sleepFn,
     log,
   });
 
@@ -198,6 +208,49 @@ async function processOneArticle(raw, { config, store, retryQueue, log, httpPost
   };
 
   const quality = qualityCheck(enriched, summary);
+  const structuralErrors = (quality.errors || []).filter(
+    (error) =>
+      ![
+        'missing_myanmar_summary',
+        'malformed_myanmar_title',
+        'malformed_myanmar_summary',
+        'repeated_sentences',
+        'duplicated_phrases',
+        'unclosed_quotation_marks',
+        'unexpected_foreign_fragment',
+        'suspicious_numeric_fact',
+        'glossary_mistranslation',
+      ].includes(error)
+  );
+  if (structuralErrors.length > 0) {
+    rememberFailure(store, retryQueue, raw, structuralErrors.join(','));
+    return { status: 'rejected', errors: structuralErrors, id: raw.id };
+  }
+
+  const holdStatus = translationHoldStatus(summary, quality);
+  if (holdStatus) {
+    const held = {
+      ...enriched,
+      myanmarTitle: holdStatus === 'needs_review' ? enriched.myanmarTitle : null,
+      myanmarSummary: holdStatus === 'needs_review' ? enriched.myanmarSummary : null,
+      translationStatus: holdStatus,
+      language: holdStatus === 'needs_review' ? 'my' : 'en',
+      qualityErrors: [...(quality.errors || []), ...(quality.review || [])],
+    };
+    store.remember(held, 'stored');
+    retryQueue.remove(held.id);
+    log?.warn?.('News translation held for retry or review', {
+      articleId: held.id,
+      translationStatus: holdStatus,
+      errors: held.qualityErrors,
+    });
+    return {
+      status: 'held',
+      article: held,
+      translationStatus: holdStatus,
+    };
+  }
+
   if (!quality.ok) {
     rememberFailure(store, retryQueue, raw, quality.errors.join(','));
     return { status: 'rejected', errors: quality.errors, id: raw.id };
@@ -222,6 +275,10 @@ function needsMyanmarTranslation(article, translations = {}) {
   }
   const title = String(article.myanmarTitle || '').trim();
   const summary = String(article.myanmarSummary || '').trim();
+  const status = String(article.translationStatus || '').trim();
+  if (status === 'ai_failed_kept_original' || status === 'needs_review' || status === 'incomplete') {
+    return true;
+  }
   return !title || !summary;
 }
 
@@ -231,6 +288,8 @@ async function translateMissingArticles({
   log,
   httpGet,
   httpPost,
+  sleepFn,
+  now,
   beforeOperation,
 } = {}) {
   if (!config?.aiRewriteEnabled || !config?.openaiApiKey) {
@@ -276,7 +335,7 @@ async function translateMissingArticles({
     const bodyReady = sourceBody.length >= rssSummary.length + 80;
     if (alreadyTranslated && !bodyReady) {
       if (sourced.bodyExtracted) {
-        articleStore.upsertMany([{ ...sourced, summaryExpanded: true }]);
+        articleStore.upsertMany([{ ...sourced, summaryExpanded: true }], { now });
       }
       continue;
     }
@@ -284,9 +343,24 @@ async function translateMissingArticles({
       config,
       policy: config.sourcePolicies[sourced.source],
       httpPost,
+      sleepFn,
       log,
     });
-    if (summary.translationStatus !== 'ok') continue;
+    if (summary.translationStatus !== 'ok') {
+      if (summary.translationStatus === 'skipped_source_terms') continue;
+      articleStore.upsertMany([
+        {
+          ...sourced,
+          translationStatus: summary.translationStatus || 'ai_failed_kept_original',
+          myanmarTitle: null,
+          myanmarSummary: null,
+          language: 'en',
+          rewriteAllowed: summary.rewriteAllowed === true,
+          aiCalled: summary.aiCalled === true,
+        },
+      ], { now });
+      continue;
+    }
 
     const enriched = {
       ...sourced,
@@ -296,19 +370,27 @@ async function translateMissingArticles({
       myanmarSummary: summary.myanmarSummary,
       language: 'my',
       translationStatus: 'ok',
-      rewriteAllowed: true,
+      rewriteAllowed: summary.rewriteAllowed === true,
       aiCalled: true,
       summaryExpanded: Boolean(sourced.sourceBody) || Boolean(sourced.bodyExtracted),
     };
     const quality = qualityCheck(enriched, summary);
     if (!quality.ok) {
+      const holdStatus = quality.needsReview ? 'needs_review' : 'needs_review';
+      articleStore.upsertMany([
+        {
+          ...enriched,
+          translationStatus: holdStatus,
+          qualityErrors: [...(quality.errors || []), ...(quality.review || [])],
+        },
+      ], { now });
       log?.warn?.('Translated article failed quality check', {
         articleId: article.id,
-        errors: quality.errors,
+        errors: [...(quality.errors || []), ...(quality.review || [])],
       });
       continue;
     }
-    articleStore.upsertMany([enriched]);
+    articleStore.upsertMany([enriched], { now });
     translated += 1;
   }
 
@@ -320,6 +402,7 @@ async function fillMissingImages({
   articleStore,
   log,
   httpGet,
+  now,
   beforeOperation,
 } = {}) {
   const pending = (articleStore.articles || [])
@@ -336,7 +419,7 @@ async function fillMissingImages({
     }
     const sourced = await enrichArticleImage(article, { config, httpGet, log });
     if (sourced.imageUrl || sourced.imageExtracted) {
-      articleStore.upsertMany([sourced]);
+      articleStore.upsertMany([sourced], { now });
       if (sourced.imageUrl) updated += 1;
     }
   }
@@ -455,6 +538,7 @@ async function runNewsTickLocked({
   const startGuard = await recheckLivePriority({ ...guardArgs, stage: 'tick_start' });
   if (!startGuard.allowed) {
     return pausedTickResult({
+      now,
       store,
       articleStore,
       reason: startGuard.reason,
@@ -483,6 +567,7 @@ async function runNewsTickLocked({
 
   if (collected.paused) {
     return pausedTickResult({
+      now,
       store,
       articleStore,
       reason: collected.reason,
@@ -499,10 +584,13 @@ async function runNewsTickLocked({
       log,
       httpGet,
       httpPost,
+      sleepFn,
+      now,
       beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
     });
     if (translation.paused) {
       return pausedTickResult({
+        now,
         store,
         articleStore,
         reason: translation.reason,
@@ -515,10 +603,12 @@ async function runNewsTickLocked({
       articleStore,
       log,
       httpGet,
+      now,
       beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
     });
     if (images.paused) {
       return pausedTickResult({
+        now,
         store,
         articleStore,
         reason: images.reason,
@@ -529,6 +619,7 @@ async function runNewsTickLocked({
     const publishGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_publication' });
     if (!publishGuard.allowed) {
       return pausedTickResult({
+        now,
         store,
         articleStore,
         reason: publishGuard.reason,
@@ -548,6 +639,7 @@ async function runNewsTickLocked({
     const deliveryGuard = await recheckLivePriority({ ...guardArgs, stage: 'delivery' });
     if (!deliveryGuard.allowed) {
       return pausedTickResult({
+        now,
         store,
         articleStore,
         reason: deliveryGuard.reason,
@@ -629,6 +721,7 @@ async function runNewsTickLocked({
     });
     if (!articleGuard.allowed) {
       return pausedTickResult({
+        now,
         store,
         articleStore,
         stored,
@@ -645,6 +738,7 @@ async function runNewsTickLocked({
     });
     if (!expensiveGuard.allowed) {
       return pausedTickResult({
+        now,
         store,
         articleStore,
         stored,
@@ -664,8 +758,9 @@ async function runNewsTickLocked({
         log,
         httpPost,
         httpGet,
+        sleepFn,
       });
-      if (result.status === 'stored') stored.push(result.article);
+      if (result.status === 'stored' || result.status === 'held') stored.push(result.article);
     } catch (err) {
       rememberFailure(store, retryQueue, candidate, err.message);
       log.error('News article processing failed', { articleId: candidate.id, error: err.message });
@@ -675,6 +770,7 @@ async function runNewsTickLocked({
   const writeGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_write' });
   if (!writeGuard.allowed) {
     return pausedTickResult({
+      now,
       store,
       articleStore,
       stored,
@@ -685,7 +781,7 @@ async function runNewsTickLocked({
     });
   }
 
-  persistCompletedArticles(articleStore, stored);
+  persistCompletedArticles(articleStore, stored, now);
 
   const translation = await translateMissingArticles({
     config,
@@ -693,10 +789,13 @@ async function runNewsTickLocked({
     log,
     httpGet,
     httpPost,
+    sleepFn,
+    now,
     beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
   });
   if (translation.paused) {
     return pausedTickResult({
+      now,
       store,
       articleStore,
       stored,
@@ -712,10 +811,12 @@ async function runNewsTickLocked({
     articleStore,
     log,
     httpGet,
+    now,
     beforeOperation: (stage) => recheckLivePriority({ ...guardArgs, stage }),
   });
   if (images.paused) {
     return pausedTickResult({
+      now,
       store,
       articleStore,
       stored,
@@ -729,6 +830,7 @@ async function runNewsTickLocked({
   const publishGuard = await recheckLivePriority({ ...guardArgs, stage: 'local_publication' });
   if (!publishGuard.allowed) {
     return pausedTickResult({
+      now,
       store,
       articleStore,
       stored,
@@ -886,8 +988,16 @@ function rebuildPublicFeedIfNeeded({
   const needsCleanup = store.state.lastCleanupDate !== window.today;
   const publicIds = new Set((existingFeed.articles || []).map((article) => article.id).filter(Boolean));
   const unpublishedLocal = (articleStore.articles || []).some(
-    (article) => article?.id && !isManualArticle(article) && !publicIds.has(article.id)
+    (article) =>
+      article?.id &&
+      !isManualArticle(article) &&
+      isPubliclyPublishable(article) &&
+      !publicIds.has(article.id)
   );
+  const staleUnpublishable = (existingFeed.articles || []).some((article) => {
+    const stored = (articleStore.articles || []).find((item) => item.id === article.id);
+    return stored && !isPubliclyPublishable(stored);
+  });
   const { manuals, translations } = loadManualPublishState(config);
   if (!manuals.ok || !translations.ok) {
     return {
@@ -927,6 +1037,7 @@ function rebuildPublicFeedIfNeeded({
     existingFeed.missing ||
     needsCleanup ||
     unpublishedLocal ||
+    staleUnpublishable ||
     unpublishedManual ||
     unpublishedTranslation ||
     unpublishedAiTranslation ||
@@ -973,7 +1084,9 @@ async function maybeDeliver({
   beforeOperation,
 }) {
   const publicArticles = Array.isArray(feed?.articles) ? feed.articles : [];
-  const pendingTelegram = Array.isArray(telegramArticles) ? telegramArticles : [];
+  const pendingTelegram = (Array.isArray(telegramArticles) ? telegramArticles : []).filter((article) =>
+    isPubliclyPublishable(article)
+  );
   if (publicArticles.length === 0 && pendingTelegram.length === 0) {
     return {
       ok: true,

@@ -36,9 +36,17 @@ function isFeedPublishable(feed) {
   if (!feed || typeof feed !== 'object') return { ok: false, reason: 'missing_feed' };
   if (!Array.isArray(feed.articles)) return { ok: false, reason: 'invalid_feed_shape' };
   if (feed.articles.length === 0) return { ok: false, reason: 'empty_feed' };
-  const invalid = feed.articles.some(
-    (article) => !article?.id || !article?.title || !article?.url || !article?.attribution
-  );
+  const invalid = feed.articles.some((article) => {
+    if (!article?.id || !article?.title || !article?.url || !article?.attribution) return true;
+    const status = String(article.translationStatus || '').trim();
+    if (status === 'ai_failed_kept_original' || status === 'needs_review' || status === 'incomplete') {
+      return true;
+    }
+    if ((status === 'ok' || status === 'manual') && (!article.myanmarTitle || !article.myanmarSummary)) {
+      return true;
+    }
+    return false;
+  });
   if (invalid) return { ok: false, reason: 'corrupt_feed' };
   return { ok: true };
 }

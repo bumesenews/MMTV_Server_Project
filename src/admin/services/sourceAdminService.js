@@ -1,6 +1,11 @@
 const path = require('path');
 const { JsonStore } = require('../store/jsonStore');
 const { listManageableSourceNames } = require('../../sources/registry');
+const {
+  applyMatchStreamAllowlist,
+  isAllowedMatchStreamSource,
+  isRetiredStreamingSourceName,
+} = require('../../sources/matchStreamSites');
 
 /** Fallback names when sources.json is unavailable. */
 const DEFAULT_SOURCE_NAMES = listManageableSourceNames(null);
@@ -52,7 +57,10 @@ class SourceAdminService {
   }
 
   setEnabled(name, enabled) {
-    // Allow any source name (config-driven expansion); unknown names get created.
+    const key = String(name || '').trim().toLowerCase();
+    if (isRetiredSourceName(key) || isRetiredStreamingSourceName(key)) {
+      throw new Error(`${key} is not used for match URLs or stream URLs`);
+    }
     this.store.update((doc) => {
       doc.sources = doc.sources || {};
       doc.sources[name] = {
@@ -103,9 +111,10 @@ class SourceAdminService {
    * Apply local enable flags onto sources.json document before scraper run.
    */
   applyToSourcesDoc(sourcesDoc) {
-    const list = sourcesDoc?.sources || [];
+    const allowed = applyMatchStreamAllowlist(sourcesDoc);
+    const list = allowed?.sources || [];
     return {
-      ...sourcesDoc,
+      ...allowed,
       sources: list.map((s) => ({
         ...s,
         enabled: this.isEnabled(s.name) && s.enabled !== false,
@@ -115,14 +124,31 @@ class SourceAdminService {
 }
 
 /** Old feeds that must not appear as match sources or failed-source errors. */
-const RETIRED_SOURCE_NAMES = new Set(['highlight', 'myanmartv', 'myanmattv']);
+const RETIRED_SOURCE_NAMES = new Set([
+  'highlight',
+  'myanmartv',
+  'myanmattv',
+  'xoilac',
+  'phut',
+  '90phut',
+  'mitomtm',
+  'mitom',
+  'luongson',
+  'yyzb',
+]);
 
 function isRetiredSourceName(name) {
-  return RETIRED_SOURCE_NAMES.has(String(name || '').trim().toLowerCase());
+  const key = String(name || '').trim().toLowerCase();
+  return RETIRED_SOURCE_NAMES.has(key) || isRetiredStreamingSourceName(key);
+}
+
+function isManageableStreamingSource(name) {
+  return isAllowedMatchStreamSource(name);
 }
 
 module.exports = {
   SourceAdminService,
   SOURCE_NAMES: DEFAULT_SOURCE_NAMES,
   isRetiredSourceName,
+  isManageableStreamingSource,
 };

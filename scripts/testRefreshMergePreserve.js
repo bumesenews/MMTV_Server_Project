@@ -63,7 +63,7 @@ function check(name, cond) {
 function testPreserveAdminAndStreams() {
   console.log('\n1–3. Preserve Admin URL, discovered URL, m3u8');
   const adminUrl = 'https://cakhiazaa.tv/truc-tiep/admin-match/';
-  const discoveredUrl = 'https://xoilacxbg.tv/truc-tiep/discovered-match/';
+  const discoveredUrl = 'https://socolivezbc.tv/truc-tiep/discovered-match/';
   const streamUrl = 'https://cdn.example.com/live/channel.m3u8';
 
   const existing = [
@@ -110,11 +110,11 @@ function testPreserveAdminAndStreams() {
       awayTeam: 'Beta',
       matchUrl: discoveredUrl,
       matchUrlStatus: 'MATCH_URL_FOUND',
-      matchUrlSource: 'xoilac',
-      sourcePages: { xoilac: discoveredUrl },
+      matchUrlSource: 'socolive',
+      sourcePages: { socolive: discoveredUrl },
       matchUrlSearch: {
         sources: {
-          xoilac: {
+          socolive: {
             matchUrl: discoveredUrl,
             status: 'MATCH_URL_FOUND',
             attempts: 2,
@@ -154,7 +154,7 @@ function testPreserveAdminAndStreams() {
   );
   check(
     'discovered sourcePages preserved',
-    byId.discovered_match_2.sourcePages?.xoilac === discoveredUrl
+    byId.discovered_match_2.sourcePages?.socolive === discoveredUrl
   );
 }
 
@@ -353,7 +353,7 @@ function testPartialIncomingCannotWipe() {
 
 function testGithubRestoreMergesLocal() {
   console.log('\n9. GitHub-sparse restore merges onto local (simulates restore merge)');
-  const url = 'https://xoilacxbg.tv/truc-tiep/local-rich/';
+  const url = 'https://socolivezbc.tv/truc-tiep/local-rich/';
   const streamUrl = 'https://cdn.example.com/local.m3u8';
   const local = [
     baseFixture({
@@ -361,15 +361,15 @@ function testGithubRestoreMergesLocal() {
       fotmobMatchId: 88,
       matchUrl: url,
       matchUrlStatus: 'MATCH_URL_FOUND',
-      sourcePages: { xoilac: url },
+      sourcePages: { socolive: url },
       matchUrlSearch: {
         sources: {
-          xoilac: { matchUrl: url, status: 'MATCH_URL_FOUND', attempts: 1 },
+          socolive: { matchUrl: url, status: 'MATCH_URL_FOUND', attempts: 1 },
         },
       },
       streams: [
         {
-          source: 'xoilac',
+          source: 'socolive',
           type: 'm3u8',
           url: streamUrl,
           active: true,
@@ -378,7 +378,7 @@ function testGithubRestoreMergesLocal() {
       ],
       streamSearch: {
         started: true,
-        sources: { xoilac: { status: 'AVAILABLE', attempts: 1 } },
+        sources: { socolive: { status: 'AVAILABLE', attempts: 1 } },
       },
       streamUrl,
       streamStatus: 'AVAILABLE',

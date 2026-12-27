@@ -9,7 +9,7 @@ const {
   minutesUntilKickoff,
   STREAM_EXTRACT_LEAD_MIN,
 } = require('../../utils/time');
-const { clearSourceMatchUrl, inMatchUrlHuntWindow } = require('../../utils/matchUrlDiscovery');
+const { clearSourceMatchUrl } = require('../../utils/matchUrlDiscovery');
 const { assertFeedKey } = require('../services/feedAdminService');
 const { collectSourceFailuresFromMatches } = require('../services/dashboardService');
 const {
@@ -18,6 +18,7 @@ const {
   overlayManualStatusesForAdmin,
 } = require('../../utils/adminMatch');
 const { postedMatchUrlRows } = require('../services/mainLiveService');
+const { saveBulkManualMatchUrls } = require('../services/manualMatchUrlSave');
 
 function extractAndPublishMainLive(ctx, matchId, options) {
   return require('../services/mainLiveExtract').extractAndPublishMainLive(
@@ -949,6 +950,21 @@ function createAdminRouter(ctx) {
   });
 
   // ---------- Manual match URLs (streaming site page — scraper extracts m3u8) ----------
+  router.post('/matches/match-urls', auth, editor, async (req, res) => {
+    try {
+      const body = req.body || {};
+      if (!Array.isArray(body.matches) && !Array.isArray(body.matchUrls)) {
+        return res.status(400).json({ ok: false, error: 'matches array is required' });
+      }
+      const result = await saveBulkManualMatchUrls(ctx, body, {
+        actor: req.admin.username,
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
   router.get('/matches/:matchId/match-url', auth, (req, res) => {
     const ov = ctx.overrides.get(req.params.matchId);
     res.json({ ok: true, manualMatchUrls: ov?.manualMatchUrls || [] });
@@ -967,7 +983,7 @@ function createAdminRouter(ctx) {
         await ctx.adminMatches.upsert(
           {
             matchId,
-            source: body.source,
+            source: entry.source,
             matchUrl: body.matchUrl || body.url,
             streamUrl: body.streamUrl,
             quality: body.quality || body.streamName,
@@ -1009,34 +1025,28 @@ function createAdminRouter(ctx) {
       const match = current.matches[idx];
       const minsUntilKickoff = minutesUntilKickoff(match?.kickoff);
       const extractionEligible = isStreamExtractEligible(match?.kickoff);
-      const discoveryOpen = inMatchUrlHuntWindow(match?.kickoff);
-      // Save + CONFIRMED on the chosen site. The other sites search for their
-      // own Match URL while the hunt window is open. m3u8 extract still waits
-      // until −30. forceStreamCheck cannot bypass that gate.
+      // Save + CONFIRMED on the chosen site. Other websites are not searched.
+      // m3u8 extract still waits until −30. forceStreamCheck cannot bypass that gate.
       let extractionQueued = false;
-      let discoveryQueued = false;
       let extractionResult = null;
-      if (discoveryOpen) {
+      if (extractionEligible) {
         try {
-          extractionResult = await ctx.pipeline.run({ forceStreamCheck: extractionEligible });
+          extractionResult = await ctx.pipeline.run({ forceStreamCheck: true });
           const started = extractionResult?.ok === true || extractionResult?.queued === true;
-          discoveryQueued = started;
-          extractionQueued = extractionEligible && started;
+          extractionQueued = started;
           if (!started) {
             ctx.pipeline._pendingMatches = true;
-            if (extractionEligible) ctx.pipeline._pendingForceStreamCheck = true;
-            discoveryQueued = true;
-            extractionQueued = extractionEligible;
+            ctx.pipeline._pendingForceStreamCheck = true;
+            extractionQueued = true;
           }
         } catch (err) {
           ctx.pipeline._pendingMatches = true;
-          if (extractionEligible) ctx.pipeline._pendingForceStreamCheck = true;
-          discoveryQueued = true;
-          extractionQueued = extractionEligible;
+          ctx.pipeline._pendingForceStreamCheck = true;
+          extractionQueued = true;
           ctx.logService.add({
             category: 'scraper',
             action: 'manual_match_url_extract',
-            message: `Match URL search after manual match URL failed (queued retry): ${err.message}`,
+            message: `Stream extract after manual match URL failed (queued retry): ${err.message}`,
             actor: req.admin.username,
             meta: { matchId },
           });
@@ -1050,7 +1060,6 @@ function createAdminRouter(ctx) {
         published,
         extractionEligible,
         extractionQueued,
-        discoveryQueued,
         extractionReason: extractionResult?.reason || null,
         minutesUntilKickoff: minsUntilKickoff,
         extractLeadMinutes: STREAM_EXTRACT_LEAD_MIN,
@@ -1239,6 +1248,36 @@ function createAdminRouter(ctx) {
     }
   });
 
+  router.patch('/sources/match-stream-sites', auth, admin, async (req, res) => {
+    try {
+      if (!req.body?.cakhia || !req.body?.socolive) {
+        throw new Error('Cakhia and Socolive websites are required');
+      }
+      const result = await ctx.config.updateMatchStreamDomains(
+        {
+          cakhia: req.body.cakhia,
+          socolive: req.body.socolive,
+          highlight2: req.body.highlight2,
+          results: req.body.results,
+        },
+        {
+          actor: req.admin.username,
+          message: 'chore: update Cakhia, Socolive, Highlight 2, and Results websites via admin',
+        }
+      );
+      ctx.logService.add({
+        category: 'admin',
+        action: 'match_stream_sites',
+        message: 'Updated Cakhia and Socolive websites',
+        actor: req.admin.username,
+        meta: result,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
   router.patch('/sources/fixture-source', auth, admin, async (req, res) => {
     try {
       const result = await ctx.config.updateFixtureSource(req.body?.fixtureSource, {
@@ -1283,7 +1322,8 @@ function createAdminRouter(ctx) {
     try {
       const content = req.body?.content || req.body;
       if (!content?.sources) throw new Error('Invalid sources.json payload');
-      const result = await ctx.config.saveSourcesConfig(content, {
+      const sanitized = ctx.config.sanitizeSourcesContent(content);
+      const result = await ctx.config.saveSourcesConfig(sanitized, {
         actor: req.admin.username,
         message: req.body?.message,
       });
@@ -1294,7 +1334,7 @@ function createAdminRouter(ctx) {
         actor: req.admin.username,
         meta: result,
       });
-      res.json({ ok: true, ...result, content });
+      res.json({ ok: true, ...result, content: sanitized });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
     }

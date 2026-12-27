@@ -17,7 +17,7 @@ const { isDirectMediaUrl, unwrapEmbedTarget, extractOkCdnUrl } = require('./high
 const HOOFOOT_URL = 'https://hoofoot.com/';
 const DASFOOTBALL_URL = 'https://dasfootball.com/';
 const TIMESOCCER_URL = 'https://timesoccertv.com/';
-const SOCOLIVE_LIST_URL = 'https://socolivepp.tv/video-highlight/';
+const SOCOLIVE_LIST_URL = 'https://socolivezq.tv/video-highlight/';
 const SOCOLIVE_HIGHLIGHT1_FALLBACK_BASE = 'https://socoliveza.tv/';
 const SOCOLIVE_HIGHLIGHT1_FALLBACK_LIST = 'https://socoliveza.tv/video-highlight/';
 const SOCOLIVE_HIGHLIGHT1_FALLBACK_PAGE = '/video-highlight/page/{page}/';
@@ -78,7 +78,7 @@ class HighlightSource {
     this.baseUrl =
       (this.config.domains && this.config.domains[0]) ||
       (this.parser === 'socolive'
-        ? 'https://socolivepp.tv/'
+        ? 'https://socolivezq.tv/'
         : this.parser === 'dasfootball'
           ? DASFOOTBALL_URL
           : this.parser === 'timesoccer'

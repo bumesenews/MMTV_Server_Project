@@ -87,7 +87,7 @@ async function run() {
     'detailed source text uses the 20-30 line band',
     classifySummaryDepth({
       originalTitle: 'Al Nassr win Super Cup',
-      sourceBody: `${'The match report includes tactics, substitutions, and the coach reaction after full time. '.repeat(60)}`,
+      sourceBody: `${'Al Nassr match report includes tactics, substitutions, and the coach reaction after full time. '.repeat(60)}`,
     }) === 'detailed'
   );
   assert(
@@ -101,9 +101,10 @@ async function run() {
     originalTitle: 'Al Nassr win Super Cup',
     sourceBody: `${'Al Nassr created several chances and kept pressing after the equaliser. '.repeat(40)}`,
   });
-  assert('regular prompt asks for 15 to 20 lines', regularPrompt.system.includes('15 to 20 lines'));
-  assert('prompt forbids invented facts', regularPrompt.system.includes('Never invent facts'));
-  assert('prompt asks for the six source points', regularPrompt.system.includes('what happened') && regularPrompt.system.includes('what may happen next'));
+  assert('prompt does not impose a 15 to 20 line quota', !regularPrompt.system.includes('15 to 20 lines'));
+  assert('prompt forbids invented facts', regularPrompt.system.includes('Never add facts'));
+  assert('prompt does not ask the model to predict what may happen next', !regularPrompt.system.includes('what may happen next'));
+  assert('prompt includes the Myanmar football glossary', regularPrompt.system.includes('ချေပဂိုး') && regularPrompt.system.includes('နည်းပြ'));
   assert(
     'Myanmar sentences become separate lines',
     formatMyanmarSummaryLines('ပထမစာကြောင်း။ ဒုတိယစာကြောင်း။').split('\n').length === 2
@@ -143,7 +144,7 @@ async function run() {
                 content: JSON.stringify({
                   myanmarTitle: 'ရော်နယ်ဒို ဂိုး ၉၉၂',
                   myanmarSummary:
-                    'ရော်နယ်ဒိုသည် ဒုတိယပိုင်း ပင်နယ်တီဖြင့် ဂိုးသွင်းခဲ့ပြီး အယ်လ် နာဆာက အယ်လ် အာလီကို ၃-၁ ဖြင့် အနိုင်ရကာ ဆော်ဒီ ဆူပါဖလားကို ရရှိခဲ့သည်။ ပွဲသည် ရီယာ့ဒ်တွင် ကျင်းပခဲ့ပြီး ပရိသတ်အပြည့်ရှိခဲ့သည်။ အယ်လ် နာဆာသည် နောက်ပိုင်းတွင် တတိယဂိုးကို ထပ်မံသွင်းယူခဲ့သည်။ ဤအနိုင်ရမှုက အသင်းကို ရာသီ၏ ကျန်ရှိသောပွဲများအတွက် အရှိန်ရစေခဲ့သည်။',
+                    'ရော်နယ်ဒိုသည် ဒုတိယပိုင်း ပင်နယ်တီဖြင့် ဂိုး ၉၉၂ သွင်းခဲ့ပြီး အယ်လ် နာဆာက အယ်လ် အာလီကို ၃-၁ ဖြင့် အနိုင်ရကာ ဆော်ဒီ ဆူပါဖလားကို ရရှိခဲ့သည်။ ပွဲသည် ရီယာ့ဒ်တွင် ကျင်းပခဲ့ပြီး ပရိသတ်အပြည့်ရှိခဲ့သည်။ အယ်လ် နာဆာသည် နောက်ပိုင်းတွင် တတိယဂိုးကို ထပ်မံသွင်းယူခဲ့သည်။ ဤအနိုင်ရမှုက အသင်းကို ရာသီ၏ ကျန်ရှိသောပွဲများအတွက် အရှိန်ရစေခဲ့သည်။',
                 }),
               },
             },
@@ -156,7 +157,7 @@ async function run() {
   const article = feed.articles[0];
   assert('tick stores the article', tick.stored === 1);
   assert('OpenAI receives the longer article body', seenSummary.includes('sold-out crowd'));
-  assert('OpenAI is told not to pad or invent missing facts', seenPrompt.includes('Never invent facts') && seenPrompt.includes('write fewer lines'));
+  assert('OpenAI is told not to pad or invent missing facts', seenPrompt.includes('Never add facts') && seenPrompt.includes('keep the translation short'));
   assert('public English summary stays the RSS blurb', String(article.summary).includes('second-half penalty') && !String(article.summary).includes('sold-out crowd'));
   assert('public feed stores the article image from the story page', String(article.imageUrl || '').includes('espncdn.com'));
   assert('Telegram message uses the longer Myanmar summary', formatNewsMessage(article).includes('ဆော်ဒီ ဆူပါဖလား'));
@@ -186,8 +187,8 @@ async function run() {
           {
             message: {
               content: JSON.stringify({
-                myanmarTitle: 'ရော်နယ်ဒို ဂိုး',
-                myanmarSummary: 'အယ်လ် နာဆာ အနိုင်ရသည်။',
+                myanmarTitle: 'ရော်နယ်ဒို ဂိုး ၉၉၂',
+                myanmarSummary: 'ရော်နယ်ဒိုက အယ်လ် နာဆာကို ၃-၁ ဖြင့် အနိုင်ရအောင် ဂိုး ၉၉၂ သွင်းခဲ့သည်။',
               }),
             },
           },
@@ -216,7 +217,7 @@ async function run() {
                 content: JSON.stringify({
                   myanmarTitle: 'ရော်နယ်ဒို ဂိုး ၉၉၂',
                   myanmarSummary:
-                    'ရော်နယ်ဒိုသည် ဒုတိယပိုင်း ပင်နယ်တီဖြင့် ဂိုးသွင်းခဲ့ပြီး အယ်လ် နာဆာက အယ်လ် အာလီကို ၃-၁ ဖြင့် အနိုင်ရကာ ဆော်ဒီ ဆူပါဖလားကို ရရှိခဲ့သည်။ ပွဲသည် ရီယာ့ဒ်တွင် ကျင်းပခဲ့ပြီး ပရိသတ်အပြည့်ရှိခဲ့သည်။ အယ်လ် နာဆာသည် နောက်ပိုင်းတွင် တတိယဂိုးကို ထပ်မံသွင်းယူခဲ့သည်။ ဤအနိုင်ရမှုက အသင်းကို ရာသီ၏ ကျန်ရှိသောပွဲများအတွက် အရှိန်ရစေခဲ့သည်။',
+                    'ရော်နယ်ဒိုသည် ဒုတိယပိုင်း ပင်နယ်တီဖြင့် ဂိုး ၉၉၂ သွင်းခဲ့ပြီး အယ်လ် နာဆာက အယ်လ် အာလီကို ၃-၁ ဖြင့် အနိုင်ရကာ ဆော်ဒီ ဆူပါဖလားကို ရရှိခဲ့သည်။ ပွဲသည် ရီယာ့ဒ်တွင် ကျင်းပခဲ့ပြီး ပရိသတ်အပြည့်ရှိခဲ့သည်။ အယ်လ် နာဆာသည် နောက်ပိုင်းတွင် တတိယဂိုးကို ထပ်မံသွင်းယူခဲ့သည်။ ဤအနိုင်ရမှုက အသင်းကို ရာသီ၏ ကျန်ရှိသောပွဲများအတွက် အရှိန်ရစေခဲ့သည်။',
                 }),
               },
             },

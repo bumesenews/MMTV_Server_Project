@@ -570,23 +570,23 @@ async function run() {
   console.log('\n=== sourcePages follow discovery only ===');
   {
     const leaked = aggregateMatchUrlFields({
-      matchId: 'leaked_xoilac',
+      matchId: 'leaked_socolive',
       kickoff: kickoffIso(90),
       homeTeam: 'Racing Santander',
       awayTeam: 'Villarreal',
       sourcePages: {
-        cakhia: 'https://cakhiazvm.tv/truc-tiep/racing-santander-vs-villarreal/',
-        xoilac: 'https://xoilacxtr.tv/truc-tiep/racing-santander-vs-villarreal/',
+        cakhia: 'https://cakhiazcl.tv/truc-tiep/racing-santander-vs-villarreal/',
+        socolive: 'https://socolivezbc.tv/truc-tiep/racing-santander-vs-villarreal/',
       },
       matchUrlSearch: {
         sources: {
           cakhia: {
-            matchUrl: 'https://cakhiazvm.tv/truc-tiep/racing-santander-vs-villarreal/',
+            matchUrl: 'https://cakhiazcl.tv/truc-tiep/racing-santander-vs-villarreal/',
             status: MATCH_URL_STATUS.CONFIRMED,
             attempts: 0,
             confidence: 100,
           },
-          xoilac: {
+          socolive: {
             matchUrl: null,
             status: MATCH_URL_STATUS.NOT_FOUND,
             attempts: 0,
@@ -596,26 +596,26 @@ async function run() {
       },
     });
     assert(
-      'sister-site slug is not kept as an Xoilac Match URL',
-      leaked.sourcePages.xoilac == null && leaked.sourcePages.cakhia != null
+      'sister-site slug is not kept as a Socolive Match URL',
+      leaked.sourcePages.socolive == null && leaked.sourcePages.cakhia != null
     );
-    const xoilacState = getSourceMatchUrlState(leaked, 'xoilac');
+    const socoliveState = getSourceMatchUrlState(leaked, 'socolive');
     assert(
-      'leaked Xoilac page is not treated as discovered',
-      xoilacState.matchUrl == null && sourceHasSavedMatchUrl(xoilacState) === false
+      'leaked Socolive page is not treated as discovered',
+      socoliveState.matchUrl == null && sourceHasSavedMatchUrl(socoliveState) === false
     );
     const extract = decideSourceExtract({
-      sourceName: 'xoilac',
+      sourceName: 'socolive',
       streamSearch: { sources: {} },
-      matchUrlState: xoilacState,
+      matchUrlState: socoliveState,
       slot: { id: 't30', postKickoff: false },
     });
-    assert('do not extract Xoilac from a cloned slug', extract.reason === 'no_confirmed_match_url');
+    assert('do not extract Socolive from a cloned slug', extract.reason === 'no_confirmed_match_url');
   }
 
-  console.log('\n=== 10 matches × 4 sources + concurrency ===');
+  console.log('\n=== 10 matches × 2 sources + concurrency ===');
   {
-    const names = ['cakhia', 'mitomtm', 'xoilac', 'socolive'];
+    const names = ['cakhia', 'socolive'];
     const sources = names.map((name) =>
       mockSource(name, async () => [{ source: name, url: `https://cdn.example/${name}.m3u8` }])
     );

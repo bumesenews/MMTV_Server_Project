@@ -66,6 +66,19 @@ function compareNewestFirst(a, b) {
   return String(b?.publishedAt || '').localeCompare(String(a?.publishedAt || ''));
 }
 
+function isPubliclyPublishable(article) {
+  if (!article?.id) return false;
+  if (article.manual === true || article.source === 'manual') return true;
+  const status = String(article.translationStatus || '').trim();
+  if (status === 'ai_failed_kept_original' || status === 'needs_review' || status === 'incomplete') {
+    return false;
+  }
+  if (status === 'ok' || status === 'manual') {
+    return Boolean(String(article.myanmarTitle || '').trim() && String(article.myanmarSummary || '').trim());
+  }
+  return true;
+}
+
 function toPublicArticle(article) {
   const title = String(article?.originalTitle || article?.title || '').trim();
   const summary = String(article?.originalSummary || article?.summary || '').trim();
@@ -94,7 +107,7 @@ function buildPublicArticles(articles, options = {}) {
   const list = Array.isArray(articles) ? articles : [];
   const maxFeedArticles = Math.max(1, Number(options.maxFeedArticles) || 40);
   return list
-    .filter((article) => article?.id && isWithinRetention(article.publishedAt, options))
+    .filter((article) => isPubliclyPublishable(article) && isWithinRetention(article.publishedAt, options))
     .map(toPublicArticle)
     .sort(compareNewestFirst)
     .slice(0, maxFeedArticles);
@@ -110,5 +123,6 @@ module.exports = {
   isWithinRetention,
   compareNewestFirst,
   toPublicArticle,
+  isPubliclyPublishable,
   buildPublicArticles,
 };

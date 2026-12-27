@@ -68,7 +68,7 @@ async function main() {
       },
       puppeteerExtract: async () => {
         puppeteerLaunched = true;
-        return [{ url: 'https://cdn.example/from-pp.m3u8', source: 'xoilac' }];
+        return [{ url: 'https://cdn.example/from-pp.m3u8', source: 'socolive' }];
       },
       validate: validateOk,
     });
@@ -208,17 +208,15 @@ async function main() {
   console.log('\n=== Case 6: Multi-source — one failure does not stop others ===');
   {
     const outcomes = {};
-    const sources = ['cakhia', 'xoilac', 'socolive'];
+    const sources = ['cakhia', 'socolive'];
     for (const name of sources) {
       try {
         const r = await runAxiosThenPuppeteer({
           axiosExtract: async () => {
-            if (name === 'xoilac') throw new Error('ETIMEDOUT');
             if (name === 'socolive') return [];
             return [{ url: 'https://cdn.example/cakhia.m3u8', source: name }];
           },
           puppeteerExtract: async () => {
-            if (name === 'xoilac') return []; // both fail
             if (name === 'socolive') {
               return [{ url: 'https://cdn.example/soco.m3u8', source: name }];
             }
@@ -236,27 +234,22 @@ async function main() {
       }
     }
     assert('cakhia Axios success continues', outcomes.cakhia.ok === true);
-    assert('xoilac both-fail does not invent stream', outcomes.xoilac.ok === false);
     assert('socolive Puppeteer still runs after others', outcomes.socolive.ok === true);
     assert(
       'sources independent',
-      outcomes.cakhia.ok && !outcomes.xoilac.ok && outcomes.socolive.ok
+      outcomes.cakhia.ok && outcomes.socolive.ok
     );
   }
 
   console.log('\n=== Wiring check: streaming sources use shared fallback ===');
   {
     const generic = require('../src/sources/genericStreamingSource');
-    const xoilac = require('../src/sources/xoilac');
     const socolive = require('../src/sources/socolive');
-    const luongson = require('../src/sources/luongson');
     const http = require('../src/sources/httpStreamExtractor');
     assert('extractStreamsAxiosThenPuppeteer exported', typeof http.extractStreamsAxiosThenPuppeteer === 'function');
     assert('runAxiosThenPuppeteer exported', typeof http.runAxiosThenPuppeteer === 'function');
     assert('GenericStreamingSource exists', typeof generic.GenericStreamingSource === 'function');
-    assert('XoilacSource exists', typeof xoilac.XoilacSource === 'function' || typeof xoilac === 'object');
     assert('SocoliveSource module loads', Boolean(socolive));
-    assert('LuongsonSource module loads', Boolean(luongson));
   }
 
   console.log(`\nAxios→Puppeteer results: ${passed} passed, ${failed} failed`);

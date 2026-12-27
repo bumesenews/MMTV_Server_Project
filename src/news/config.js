@@ -13,6 +13,11 @@ const SOURCE_POLICIES = {
     rewriteAllowed: false,
     rewriteReason:
       'ESPN RSS terms require displaying feed content unmodified, with a link back and ESPN attribution.',
+    // Overlay is allowed because English title/summary/URL/attribution stay unmodified.
+    // rewriteAllowed stays false so NEWS_AI_REWRITE_ENABLED cannot rewrite RSS fields.
+    translationOverlayAllowed: true,
+    translationOverlayReason:
+      'Myanmar title and summary are stored as a separate overlay. Original ESPN RSS fields remain unmodified.',
   },
   bbc: {
     id: 'bbc',
@@ -22,6 +27,9 @@ const SOURCE_POLICIES = {
     rewriteAllowed: false,
     rewriteReason:
       'BBC RSS terms require the feed to remain unchanged, with BBC Sport attribution. Business use also needs a BBC licence.',
+    translationOverlayAllowed: true,
+    translationOverlayReason:
+      'Myanmar title and summary are stored as a separate overlay. Original BBC RSS fields remain unmodified.',
   },
 };
 
@@ -52,6 +60,8 @@ function loadNewsConfig(env = process.env) {
     cron: env.NEWS_CRON || '40 6,9,12,15 * * *',
     httpTimeoutMs: envNumber(env.NEWS_HTTP_TIMEOUT_MS, 15000),
     aiTimeoutMs: envNumber(env.NEWS_AI_TIMEOUT_MS, 60000),
+    aiMaxRetries: Math.max(1, envNumber(env.NEWS_AI_MAX_RETRIES, 3)),
+    aiRetryBaseMs: Math.max(50, envNumber(env.NEWS_AI_RETRY_BASE_MS, 400)),
     maxArticlesPerRun: Math.max(1, envNumber(env.NEWS_MAX_ARTICLES_PER_RUN, 3)),
     maxTranslationsPerRun: Math.max(1, envNumber(env.NEWS_MAX_TRANSLATIONS_PER_RUN, 6)),
     maxImageFetchesPerRun: Math.max(1, envNumber(env.NEWS_MAX_IMAGE_FETCHES_PER_RUN, 20)),

@@ -1,7 +1,9 @@
-const { LuongSonSource } = require('./luongson');
 const { SocoliveSource } = require('./socolive');
-const { XoilacSource } = require('./xoilac');
 const { GenericStreamingSource } = require('./genericStreamingSource');
+const {
+  isAllowedMatchStreamSource,
+  listMatchStreamSourceNames,
+} = require('./matchStreamSites');
 
 /**
  * Parser registry for Puppeteer streaming sources.
@@ -14,13 +16,7 @@ const { GenericStreamingSource } = require('./genericStreamingSource');
  * Sources without a custom parser use GenericStreamingSource (config-driven).
  */
 const PARSER_REGISTRY = {
-  luongson: LuongSonSource,
   socolive: SocoliveSource,
-  xoilac: XoilacSource,
-  // Optional site-specific parsers (uncomment / add when needed):
-  // cakhia: CakhiaSource,
-  // '90phut': NinetyPhutSource,
-  // yyzb: YyzbSource,
 };
 
 /** Sources collected via StreamEngine (Puppeteer multi-source merge). */
@@ -33,6 +29,8 @@ function resolveStreamingParser(config = {}) {
 
 function isEngineStreamingSource(config = {}) {
   if (!config || config.enabled === false) return false;
+  // Match URL and stream URL discovery is limited to Cakhia and Socolive.
+  if (!isAllowedMatchStreamSource(config.name)) return false;
   // type: "streaming" is enough — extractionMethod (axios-first / puppeteer / …)
   // only controls how extractStreams runs, not whether the source is included.
   return ENGINE_STREAMING_TYPES.has(config.type);
@@ -61,13 +59,13 @@ function buildEngineStreamingSources(sourcesDoc, { browserManager, normalizer, i
 
 function listManageableSourceNames(sourcesDoc) {
   const fromConfig = (sourcesDoc?.sources || [])
-    .filter((s) => ['streaming', 'highlights', 'results'].includes(s.type))
+    .filter((s) => {
+      if (s?.type === 'streaming') return isAllowedMatchStreamSource(s.name);
+      return ['highlights', 'results'].includes(s?.type);
+    })
     .map((s) => s.name);
   const defaults = [
-    'cakhia',
-    'xoilac',
-    'mitomtm',
-    'socolive',
+    ...listMatchStreamSourceNames(),
     'highlight1',
     'highlight2',
     'results',

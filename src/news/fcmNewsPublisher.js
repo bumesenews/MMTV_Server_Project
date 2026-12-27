@@ -71,7 +71,7 @@ function notificationTitle(article) {
   const myanmar = String(article?.myanmarTitle || '').trim();
   if (
     myanmar &&
-    ((article?.rewriteAllowed && article?.translationStatus === 'ok') || article?.translationStatus === 'manual')
+    (article?.translationStatus === 'ok' || article?.translationStatus === 'manual')
   ) {
     return myanmar;
   }
@@ -83,7 +83,7 @@ function notificationBody(article) {
   const source = String(article?.attribution || article?.sourceName || '').trim();
   const summary =
     myanmar &&
-    ((article?.rewriteAllowed && article?.translationStatus === 'ok') || article?.translationStatus === 'manual')
+    (article?.translationStatus === 'ok' || article?.translationStatus === 'manual')
       ? myanmar
       : String(article?.originalSummary || article?.summary || '').trim();
   const text = summary || (source ? `Source: ${source}` : 'Football News');

@@ -70,7 +70,7 @@ console.log('\n=== Website with only duplicates contributes nothing ===');
 {
   const already = [
     { source: 'cakhia', name: 'HD ROY', url: 'https://a' },
-    { source: 'xoilac', name: 'RIO', url: 'https://b' },
+    { source: 'socolive', name: 'RIO', url: 'https://b' },
   ];
   const taken = selectedServerNameSet(already);
   const site3 = ['HD ROY', 'RIO'].filter((n) => !taken.has(normalizeServerName(n)));
@@ -96,14 +96,13 @@ console.log('\n=== Final list unique names + 1 per source ===');
     { source: 'manual', name: 'ENG HD', url: 'https://manual', manualId: '1' },
     { source: 'cakhia', name: 'HD ROY', url: 'https://a' },
     { source: 'cakhia', name: 'ROY', url: 'https://b' },
-    { source: 'xoilac', name: 'HD ROY', url: 'https://c' },
-    { source: 'phut', name: 'NICK', url: 'https://d' },
-    { source: 'socolive', name: 'MAX', url: 'https://e' },
+    { source: 'socolive', name: 'HD ROY', url: 'https://c' },
+    { source: 'socolive', name: 'NICK', url: 'https://d' },
   ]);
   check('manual first', out[0].source === 'manual');
   check(
-    'three unique auto names',
-    out.filter((s) => s.source !== 'manual').map((s) => s.name).join(',') === 'HD ROY,NICK,MAX'
+    'two unique auto names',
+    out.filter((s) => s.source !== 'manual').map((s) => s.name).join(',') === 'HD ROY,NICK'
   );
 }
 

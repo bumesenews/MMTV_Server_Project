@@ -239,7 +239,7 @@ class TelegramService {
       : name;
     return this.sendAlert(
       `domain_changed:${name}`,
-      this.lines('🚨 STREAMING DOMAIN CHANGED', {
+      this.lines('🚨 DOMAIN CHANGED', {
         Source: name,
         'Old Domain': oldHost,
         'New Domain': newHost,
@@ -248,7 +248,10 @@ class TelegramService {
           : `Update this domain in Admin → Sources${reason ? ` (${reason})` : ''}`,
         Time: this.formatTime(),
       }),
-      { fingerprint: `domain_changed:${name}:${oldHost}->${newHost}:${autoUpdated ? 'auto' : 'manual'}` }
+      {
+        force: autoUpdated === true,
+        fingerprint: `domain_changed:${name}:${oldHost}->${newHost}:${autoUpdated ? 'auto' : 'manual'}`,
+      }
     );
   }
 

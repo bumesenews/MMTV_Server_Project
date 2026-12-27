@@ -205,6 +205,7 @@ function installNewsGateDouble(pipeline) {
     if (pipeline.newsRunning) return { ok: false, reason: 'already_running' };
     if (
       pipeline.running ||
+      pipeline._pendingMatches ||
       pipeline.hasLiveExtractDemand() ||
       pipeline.highlightRunning ||
       pipeline.resultsRunning ||

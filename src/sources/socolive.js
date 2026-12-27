@@ -19,16 +19,20 @@ class SocoliveSource extends BaseStreamingSource {
     });
   }
 
-  async discoverMatchesForFixtures(fixtures = []) {
+  async discoverMatchesForFixtures(fixtures = [], options = {}) {
     return this.withRetries(async () => {
       logEvent(events.SCRAPER_START, `${this.name} multi-match discover start`, {
         source: this.name,
         fixtures: (fixtures || []).length,
+        allowPuppeteer: options.allowPuppeteer !== false,
+        puppeteerOnly: Boolean(options.puppeteerOnly),
       });
       return this.multiMatch.discoverForFixtures({
         listUrls: this.scheduleUrls(),
         fixtures,
         config: this.config,
+        allowPuppeteer: options.allowPuppeteer,
+        puppeteerOnly: options.puppeteerOnly,
       });
     }, 'discoverMatchesForFixtures');
   }

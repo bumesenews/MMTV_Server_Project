@@ -557,17 +557,17 @@ async function run() {
 
   console.log('\n=== CDN Referer fallback after 403 ===');
   {
-    const xoilacCfg = {
-      name: 'xoilac',
-      domains: ['https://xoilacxtr.tv'],
+    const cakhiaCfg = {
+      name: 'cakhia',
+      domains: ['https://cakhiazcl.tv'],
       playbackHeaders: {
         'User-Agent': PLAYBACK_UA_MOBILE,
-        Referer: 'https://xoilacxtr.tv/',
+        Referer: 'https://cakhiazcl.tv/',
       },
     };
     const referers = [];
     const validator = new StreamValidator({
-      sourceConfigs: { xoilac: xoilacCfg, socolive: SOCO_CONFIG },
+      sourceConfigs: { cakhia: cakhiaCfg, socolive: SOCO_CONFIG },
       http: {
         get: async (url, opts) => {
           referers.push(opts.headers.Referer);
@@ -585,13 +585,13 @@ async function run() {
     const result = await validator.validate(
       {
         url: 'https://live2.livefeedtextbox.com/live/channel1.m3u8',
-        source: 'xoilac',
-        matchPageUrl: 'https://xoilacxtr.tv/truc-tiep/malaysia-vs-viet-nam/',
-        headers: { Referer: 'https://xoilacxtr.tv/' },
+        source: 'cakhia',
+        matchPageUrl: 'https://cakhiazcl.tv/truc-tiep/malaysia-vs-viet-nam/',
+        headers: { Referer: 'https://cakhiazcl.tv/' },
       },
-      { sourceConfig: xoilacCfg }
+      { sourceConfig: cakhiaCfg }
     );
-    assert('Xoilac livefeedtextbox uses Socolive player Referer', result.validation.ok === true);
+    assert('Cakhia livefeedtextbox uses Socolive player Referer', result.validation.ok === true);
     assert(
       'Flutter gets the working Referer',
       result.headers.Referer === 'https://soco.textliveupdaterz.com/'
@@ -746,14 +746,13 @@ async function run() {
     const ranked = validator.dedupeAndRank([
       { source: 'socolive', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
       { source: 'cakhia', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
-      { source: 'xoilac', url, quality: 'Link 1', active: true, validation: { ok: true, playlistHash: 'abc' }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
       { source: 'socolive', url, quality: 'Link 2', active: true, validation: { ok: true, playlistHash: 'abc' }, headers: { ...playbackHeaders }, streamHeaders: { ...playbackHeaders } },
     ]);
     const sources = ranked.map((s) => s.source).sort();
-    assert('three sources kept', ranked.length === 3, `got ${ranked.length}`);
+    assert('two sources kept', ranked.length === 2, `got ${ranked.length}`);
     assert(
-      'socolive/cakhia/xoilac all present',
-      sources.join(',') === 'cakhia,socolive,xoilac'
+      'socolive/cakhia both present',
+      sources.join(',') === 'cakhia,socolive'
     );
     const twoLabels = validator.dedupeAndRank([
       { source: 'socolive', url: `${url}?cdn=tom`, quality: 'TOM', active: true, validation: { ok: true, playlistHash: 'abc' } },
@@ -775,13 +774,11 @@ async function run() {
     const pages = {
       socolive: 'https://socolivepp.tv/truc-tiep/basel-vs-barcelona/',
       cakhia: 'https://cakhiazvm.tv/truc-tiep/basel-vs-barcelona/',
-      xoilac: 'https://xoilacxtr.tv/truc-tiep/basel-vs-barcelona/',
     };
     const matchUrlSearch = {
       sources: {
         socolive: { matchUrl: pages.socolive, status: MATCH_URL_STATUS.CONFIRMED, attempts: 1, confidence: 100 },
         cakhia: { matchUrl: pages.cakhia, status: MATCH_URL_STATUS.CONFIRMED, attempts: 1, confidence: 100 },
-        xoilac: { matchUrl: pages.xoilac, status: MATCH_URL_STATUS.CONFIRMED, attempts: 1, confidence: 100 },
       },
     };
     const payload = generateFlutterJson([
@@ -831,7 +828,6 @@ async function run() {
           sources: {
             cakhia: { status: 'AVAILABLE' },
             socolive: { status: 'AVAILABLE' },
-            xoilac: { status: 'AVAILABLE' },
           },
         },
         streamStatus: 'AVAILABLE',

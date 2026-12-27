@@ -158,12 +158,14 @@ function readSourcesFile(filePath) {
 }
 
 function writeSourcesFile(filePath, doc) {
+  const { applyMatchStreamAllowlist } = require('../sources/matchStreamSites');
+  const next = applyMatchStreamAllowlist(doc);
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
   fs.renameSync(tmp, filePath);
-  return doc;
+  return next;
 }
 
 function autoUpdateEnabled(env = process.env) {

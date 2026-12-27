@@ -148,6 +148,8 @@ class DomainMonitor {
       st.watchedDomain = primary;
     }
 
+    await this._retryPendingDomainAlert(name, st);
+
     const probe = await this._probeUrl(primary);
     st.lastCheckAt = new Date().toISOString();
 
@@ -301,25 +303,36 @@ class DomainMonitor {
       newDomain,
     });
 
-    if (st.alertedChange !== changeKey || update.updated) {
-      try {
-        await this.telegram.streamingDomainChanged({
+    const alreadyAlerted = update.updated
+      ? st.alertedAuto === changeKey
+      : st.alertedChange === changeKey;
+    if (!alreadyAlerted) {
+      const sent = await this._sendDomainChangeAlert({
+        source: name,
+        oldDomain: oldHost,
+        newDomain: newHost,
+        autoUpdated: update.updated,
+        updatedSources: update.sources,
+        reason: update.reason,
+        changeKey,
+      });
+      if (sent) {
+        st.alertedChange = changeKey;
+        if (update.updated) st.alertedAuto = changeKey;
+        st.pendingDomainAlert = null;
+      } else {
+        st.pendingDomainAlert = {
           source: name,
           oldDomain: oldHost,
           newDomain: newHost,
           autoUpdated: update.updated,
           updatedSources: update.sources,
           reason: update.reason,
-        });
-      } catch (err) {
-        logger.warn('Telegram domain-change alert failed (ignored)', {
-          source: name,
-          error: err.message,
-        });
+          changeKey,
+        };
       }
     }
 
-    st.alertedChange = changeKey;
     st.autoUpdated = update.updated ? changeKey : st.autoUpdated || null;
     st.consecutiveFailures = 0;
     if (update.updated) {
@@ -336,6 +349,47 @@ class DomainMonitor {
       oldDomain: oldHost,
       newDomain: newHost,
     };
+  }
+
+  _telegramSendOk(result) {
+    if (result == null) return true;
+    return result.ok !== false;
+  }
+
+  async _sendDomainChangeAlert(payload) {
+    try {
+      const result = await this.telegram.streamingDomainChanged({
+        source: payload.source,
+        oldDomain: payload.oldDomain,
+        newDomain: payload.newDomain,
+        autoUpdated: payload.autoUpdated,
+        updatedSources: payload.updatedSources,
+        reason: payload.reason,
+      });
+      if (this._telegramSendOk(result)) return true;
+      logger.warn('Telegram domain-change alert was not sent', {
+        source: payload.source,
+        reason: result?.reason || 'send_failed',
+      });
+      return false;
+    } catch (err) {
+      logger.warn('Telegram domain-change alert failed (ignored)', {
+        source: payload.source,
+        error: err.message,
+      });
+      return false;
+    }
+  }
+
+  async _retryPendingDomainAlert(name, st) {
+    const pending = st?.pendingDomainAlert;
+    if (!pending) return;
+    const sent = await this._sendDomainChangeAlert(pending);
+    if (!sent) return;
+    st.alertedChange = pending.changeKey;
+    if (pending.autoUpdated) st.alertedAuto = pending.changeKey;
+    st.pendingDomainAlert = null;
+    this.state.sources[name] = st;
   }
 
   async _maybeAutoUpdateDomain({ name, sourceConfig, oldDomain, newDomain }) {

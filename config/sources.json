@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-24T16:56:08.392Z",
+  "updatedAt": "2026-12-27T03:26:43.296Z",
   "fixtureSource": "auto",
   "sources": [
     {
@@ -121,7 +121,7 @@
       "priority": 450,
       "extractionMethod": "axios-first",
       "domains": [
-        "https://cakhiapp.io"
+        "https://cakhiazcl.tv"
       ],
       "mirrorDomains": [],
       "paths": {
@@ -254,271 +254,10 @@
           ".play-button"
         ]
       },
-      "notes": "https://cakhiapp.io/ (cakhiazaa.tv redirects here)",
+      "notes": "https://cakhiazcl.tv/",
       "playbackHeaders": {
         "User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-        "Referer": "https://cakhiapp.io/"
-      }
-    },
-    {
-      "name": "xoilac",
-      "enabled": true,
-      "type": "streaming",
-      "priority": 400,
-      "extractionMethod": "axios-first",
-      "parser": "xoilac",
-      "domains": [
-        "https://xoilacxyc.io"
-      ],
-      "mirrorDomains": [],
-      "paths": {
-        "home": "/",
-        "schedule": "/sport/football/filter/today",
-        "lists": [
-          "/sport/football/filter/today",
-          "/sport/football/filter/tomorrow"
-        ]
-      },
-      "attrs": {
-        "href": [
-          "href",
-          "data-href",
-          "data-url"
-        ],
-        "src": [
-          "src",
-          "data-src",
-          "data-lazy-src"
-        ]
-      },
-      "selectors": {
-        "matchCard": [
-          ".grid-matches__item",
-          ".main-grid-match",
-          ".match-football-item",
-          ".match",
-          ".match-item",
-          ".fixture-item",
-          ".event-card",
-          ".list-match li"
-        ],
-        "league": [
-          "span.text-ellipsis[data-attr]",
-          ".gmd-match-league",
-          ".league-name",
-          ".tour-name",
-          ".competition"
-        ],
-        "homeTeam": [
-          ".home-team",
-          ".team1",
-          ".club-home"
-        ],
-        "awayTeam": [
-          ".away-team",
-          ".team2",
-          ".club-away"
-        ],
-        "time": [
-          ".time",
-          ".kick-off",
-          ".match-hour"
-        ],
-        "matchLink": [
-          "a",
-          "a[href*='/live']",
-          "a[href*='/watch']",
-          "a[href*='/truc-tiep']"
-        ],
-        "qualityButton": [
-          ".server-item",
-          ".quality-item",
-          ".btn-quality",
-          ".list-server a",
-          ".cdn-list button",
-          "#tv_links a",
-          "a.player-link",
-          "a[href*='/link/']"
-        ],
-        "iframe": [
-          "iframe",
-          ".embed iframe",
-          "#player iframe"
-        ],
-        "video": [
-          "video",
-          "video source"
-        ]
-      },
-      "streamDetection": {
-        "m3u8Patterns": [
-          "\\.m3u8",
-          "master\\.m3u8",
-          "playlist\\.m3u8",
-          "index\\.m3u8",
-          "/hls/",
-          "chunklist",
-          "livecdn"
-        ],
-        "waitUntil": "domcontentloaded",
-        "playerWaitUntil": "networkidle2",
-        "playerWaitTimeoutMs": 10000,
-        "navigationTimeoutMs": 28000,
-        "waitAfterLoadMs": 5500,
-        "waitAfterClickMs": 2500,
-        "iframeRetries": 3,
-        "iframeRetryDelayMs": 500,
-        "retryBackoffMs": 800
-      },
-      "playerRules": {
-        "autoPlay": true,
-        "clickPlaySelectors": [
-          ".vjs-big-play-button",
-          ".play-button",
-          ".btn-play"
-        ]
-      },
-      "notes": "https://xoilacxyc.io/ (xoilacxbg.tv redirects here)",
-      "playbackHeaders": {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-        "Referer": "https://xoilacxyc.io/"
-      }
-    },
-    {
-      "name": "phut",
-      "enabled": true,
-      "type": "streaming",
-      "priority": 350,
-      "extractionMethod": "axios-first",
-      "domains": [
-        "https://90phutgg.io"
-      ],
-      "mirrorDomains": [],
-      "paths": {
-        "home": "/",
-        "schedule": "/sport/football/filter/today",
-        "lists": [
-          "/sport/football/filter/today",
-          "/sport/football/filter/tomorrow"
-        ]
-      },
-      "discover": {
-        "waitUntil": "domcontentloaded",
-        "waitMs": 2800,
-        "scroll": true,
-        "scrollY": 1400
-      },
-      "attrs": {
-        "href": [
-          "href",
-          "data-href",
-          "data-url"
-        ],
-        "src": [
-          "src",
-          "data-src",
-          "data-lazy-src"
-        ]
-      },
-      "selectors": {
-        "matchCard": [
-          ".grid-matches__item",
-          ".main-grid-match",
-          ".match-football-item",
-          ".match-item",
-          ".match-card",
-          ".fixture-item",
-          ".event-card",
-          ".list-match .item",
-          "a.match"
-        ],
-        "league": [
-          "span.text-ellipsis[data-attr]",
-          ".gmd-match-league",
-          ".league-name",
-          ".competition",
-          ".tour-title",
-          ".league",
-          ".tour-name"
-        ],
-        "homeTeam": [
-          ".home-team",
-          ".team-home",
-          ".team.home",
-          ".home .name",
-          ".team1"
-        ],
-        "awayTeam": [
-          ".away-team",
-          ".team-away",
-          ".team.away",
-          ".away .name",
-          ".team2"
-        ],
-        "time": [
-          ".match-time",
-          ".time",
-          ".kickoff",
-          ".hour",
-          ".start-time"
-        ],
-        "matchLink": [
-          "a",
-          "a.match-link",
-          "a[href*='/truc-tiep']",
-          "a[href*='/live']"
-        ],
-        "qualityButton": [
-          "#tv_links a",
-          "a.player-link",
-          "a[href*='/link/']"
-        ],
-        "iframe": [
-          "iframe",
-          "iframe.player",
-          "iframe#player",
-          ".player-container iframe",
-          ".embed iframe"
-        ],
-        "video": [
-          "video",
-          "video source",
-          "#player video"
-        ]
-      },
-      "streamDetection": {
-        "m3u8Patterns": [
-          "\\.m3u8",
-          "master\\.m3u8",
-          "playlist\\.m3u8",
-          "index\\.m3u8",
-          "/hls/",
-          "chunklist"
-        ],
-        "waitUntil": "domcontentloaded",
-        "playerWaitUntil": "networkidle2",
-        "playerWaitTimeoutMs": 7000,
-        "navigationTimeoutMs": 22000,
-        "waitAfterLoadMs": 4000,
-        "waitAfterClickMs": 2000,
-        "iframeRetries": 2,
-        "iframeRetryDelayMs": 400,
-        "retryBackoffMs": 1500
-      },
-      "playerRules": {
-        "autoPlay": true,
-        "clickPlaySelectors": [
-          ".vjs-big-play-button",
-          ".play-btn",
-          "#play",
-          ".btn-play",
-          ".play-button"
-        ]
-      },
-      "notes": "https://90phutgg.io/ (90phutzba.tv redirects here)",
-      "playbackHeaders": {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-        "Referer": "https://90phutgg.io/"
+        "Referer": "https://cakhiazcl.tv/"
       }
     },
     {
@@ -529,7 +268,7 @@
       "extractionMethod": "axios-first",
       "parser": "socolive",
       "domains": [
-        "https://socoliveza.tv"
+        "https://socolivezbc.tv"
       ],
       "mirrorDomains": [],
       "paths": {
@@ -639,10 +378,10 @@
           ".btn-play"
         ]
       },
-      "notes": "https://socoliveza.tv/",
+      "notes": "https://socolivezbc.tv/",
       "playbackHeaders": {
         "User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-        "Referer": "https://socoliveza.tv/"
+        "Referer": "https://socolivezbc.tv/"
       }
     },
     {

@@ -4,6 +4,11 @@ const axios = require('axios');
 const { githubHeaders, hasSources } = require('../../services/configLoader');
 const { adminMatchFileName, toAdminMatchDoc } = require('../../utils/adminMatch');
 const { hasDataChanged } = require('../../utils/compare');
+const {
+  applyMatchStreamAllowlist,
+  isAllowedMatchStreamSource,
+  setMatchStreamDomains,
+} = require('../../sources/matchStreamSites');
 
 /**
  * Edit remote GitHub config files (sources.json etc.) without touching AWS scraper code.
@@ -56,32 +61,42 @@ class ConfigAdminService {
     };
   }
 
+  sanitizeSourcesContent(content) {
+    return applyMatchStreamAllowlist(content || { sources: [] });
+  }
+
+  wrapSourcesResult(result) {
+    if (!result) return result;
+    return { ...result, content: this.sanitizeSourcesContent(result.content) };
+  }
+
   async getSourcesConfig() {
     const local = this.readLocalFile('sources.json');
     if (this.enabled) {
       try {
         const remote = await this.getRemoteFile('sources.json');
-        if (hasSources(remote?.content)) return remote;
+        if (hasSources(remote?.content)) return this.wrapSourcesResult(remote);
         if (hasSources(local?.content)) {
-          return {
+          return this.wrapSourcesResult({
             ...local,
             remoteEmpty: Boolean(remote),
             remoteOrigin: remote ? 'github' : null,
-          };
+          });
         }
-        if (remote) return remote;
+        if (remote) return this.wrapSourcesResult(remote);
       } catch (err) {
         if (hasSources(local?.content)) {
-          return { ...local, remoteError: err.message };
+          return this.wrapSourcesResult({ ...local, remoteError: err.message });
         }
         throw err;
       }
     }
     if (!local) throw new Error('sources.json not found');
-    return local;
+    return this.wrapSourcesResult(local);
   }
 
   async saveSourcesConfig(content, { message, actor } = {}) {
+    content = this.sanitizeSourcesContent(content);
     if (!Array.isArray(content?.sources) || !content.sources.length) {
       const existing = this.readLocalFile('sources.json');
       if (hasSources(existing?.content)) {
@@ -96,12 +111,18 @@ class ConfigAdminService {
     fs.writeFileSync(localPath, JSON.stringify(content, null, 2), 'utf8');
 
     if (!this.enabled) {
-      return { saved: true, origin: 'local', uploaded: false, reason: 'github_not_configured' };
+      return {
+        saved: true,
+        origin: 'local',
+        uploaded: false,
+        reason: 'github_not_configured',
+        content,
+      };
     }
 
     const remote = await this.getRemoteFile('sources.json');
     if (remote && !hasDataChanged(remote.content, content)) {
-      return { saved: true, origin: 'github', uploaded: false, reason: 'unchanged' };
+      return { saved: true, origin: 'github', uploaded: false, reason: 'unchanged', content };
     }
 
     const filePath = `${this.configPath}/sources.json`.replace(/\/+/g, '/');
@@ -125,6 +146,7 @@ class ConfigAdminService {
       uploaded: true,
       commit: data.commit?.sha || null,
       htmlUrl: data.content?.html_url || null,
+      content,
     };
   }
 
@@ -280,11 +302,23 @@ class ConfigAdminService {
     return { fixtureSource: value, ...result };
   }
 
+  async updateMatchStreamDomains(domainsByName = {}, meta = {}) {
+    const current = await this.getSourcesConfig();
+    const next = setMatchStreamDomains(current.content, domainsByName);
+    next.updatedAt = new Date().toISOString();
+    const result = await this.saveSourcesConfig(next, meta);
+    return { content: next, ...result };
+  }
+
   async updateSourceEntry(sourceName, patch = {}, meta = {}) {
     const current = await this.getSourcesConfig();
     const sources = [...(current.content.sources || [])];
     const idx = sources.findIndex((s) => s.name === sourceName);
     const base = idx < 0 ? { name: sourceName, enabled: true } : sources[idx];
+    const nextType = patch.type || base.type;
+    if (nextType === 'streaming' && !isAllowedMatchStreamSource(sourceName)) {
+      throw new Error('Only cakhia and socolive are used for match URLs and stream URLs');
+    }
     const nextSource = deepMerge(base, patch);
     nextSource.name = sourceName;
     if (idx < 0) sources.push(nextSource);

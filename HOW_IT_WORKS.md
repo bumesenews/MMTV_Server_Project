@@ -53,13 +53,16 @@ Match URL discovery (Today / schedule page per streaming source)
    · −60 / −45 / −30 minutes before kickoff (max 3 pre-kickoff attempts per source)
    · live catch-up: kickoff → +2h if still missing (cooldown ~5 min)
    · identity: home + away + Yangon date + kickoff
-   · stop that source once a URL is saved
+   · the first saved Match URL, automatic or admin, stops Match URL search on every website
+   · if an admin Match URL stops working, automatic Match URL search starts again
+   · Axios on Cakhia and Socolive first; if one list is blocked and no Match URL is saved yet, search the other website; Chrome only if that also fails
         │
         ▼
 Stream extract (saved Match URL only)
    · −30 / −15 / −5, then kickoff / +5 / +10  →  STOP at +15
    · Axios first → Puppeteer only if Axios has no *validated* stream
-   · Chrome header capture is skipped when the validated stream already has Referer, User-Agent, Origin, and Cookie
+   · Chrome header capture is skipped when the validated stream already has the source publish headers (Referer, User-Agent, Origin; Cookie only when that source requires it)
+   · A header-capture timeout closes Chrome immediately so the 1GB host does not keep the browser open
    · header-aware HLS validation (Referer / UA / Origin / Cookie)
    · AVAILABLE only after validation.ok === true
         │
@@ -149,6 +152,7 @@ Pipeline ↔ highlights ↔ results ↔ news **never run Chromium-heavy work at 
 |---------|----------------|
 | Highlights tick while pipeline running | **Queued** (`_pendingHighlights`) → drained when free |
 | Pipeline tick while highlight running | **Skipped** this tick |
+| News cron at `:40` while Matches cron also fires | News keeps the slot. The Matches tick queues and runs after news finishes. A Matches job queued behind news does not pause that news run. |
 
 ### Stuck locks
 
@@ -214,30 +218,32 @@ Do not alias `MAX_STREAM_RETRIES` to `STREAM_MAX_ATTEMPTS`.
 
 ## 6. Streaming sources (current allowlist)
 
-From `config/sources.json` (domains change often — always check the file):
+Match URL and stream URL discovery uses only these two websites:
 
-| Name | Type | Priority | Domain (example) | Notes |
-|------|------|----------|------------------|-------|
+| Name | Type | Priority | Domain | Notes |
+|------|------|----------|--------|-------|
 | `fotmob` | fixtures | — | `https://www.fotmob.com` | API today + tomorrow; league fixture pages if the API is blocked |
 | `espn` | fixtures | — | `https://www.espn.com` | Backup fixtures; site API first, soccer scoreboard pages if the API is unavailable |
-| `cakhia` | streaming | 450 | `https://cakhiazaa.tv` | axios-first / generic |
-| `xoilac` | streaming | 400 | `https://xoilacxbg.tv` | custom parser `xoilac` |
-| `mitomtm` | streaming | 350 | `https://mitomzd.cc` | generic |
-| `socolive` | streaming | 300 | `https://socoliveza.tv` | custom parser + playback Referer; fixture fallback only when FotMob and ESPN list none |
-| `highlight1` | highlights | — | `https://hoofoot.com/` | → `highlight1.json` |
-| `highlight2` | highlights | — | `https://socoliveza.tv/` | → `highlight2.json` |
+| `cakhia` | streaming | 450 | `https://cakhiazcl.tv/` | axios-first / generic |
+| `socolive` | streaming | 300 | `https://socolivezbc.tv/` | custom parser + playback Referer; fixture fallback only when FotMob and ESPN list none |
+| `highlight1` | highlights | — | `https://timesoccertv.com/` | → `highlight1.json` |
+| `highlight2` | highlights | — | `https://socolivezq.tv/` | → `highlight2.json` |
 | `results` | results | — | `https://socolivezcq.tv/kqbd/` | own cron |
+
+`src/sources/matchStreamSites.js` drops any other `type: "streaming"` entry on config load, admin save, and domain rewrite. Admin **Sources** and **Remote Config** show Cakhia and Socolive for match/stream discovery. Remote Config also edits the Highlight 2 website (`https://socolivezq.tv/`) and the Results page (`https://socolivezcq.tv/kqbd/`). Those two feeds keep their own hosts. A Cakhia or Socolive stream-domain change does not rewrite them.
+
+Admin MainLive and SecondLive can also save a Match URL from another website. Those pages are stored as `other:<host>`. Automatic Today-page search stays on Cakhia and Socolive. Stream extract for an other-website page tries Axios first, then Chrome if Axios finds no stream.
 
 Each streaming source has `playbackHeaders` (User-Agent + Referer, Origin/Cookie if required). Those headers are used for **validation and Flutter playback**, not for HTML list-page scraping.
 
-Sources without a custom parser use `GenericStreamingSource`. Registry may still contain old parser names; if they are not listed/enabled in `sources.json`, they are unused.
+Cakhia uses `GenericStreamingSource`. Socolive uses its own parser.
 
-### Adding a streaming site
+### Changing the two streaming websites
 
-1. Add entry in `config/sources.json` (`type: "streaming"`, domains, paths, `extractionMethod`, `playbackHeaders`)
-2. Optionally register a parser in `PARSER_REGISTRY`
-3. Enable via config and/or admin source toggle
-4. Redeploy / restart so `USE_LOCAL_CONFIG` picks it up
+1. Edit the Cakhia and Socolive URLs on Admin → Remote Config, or update `domains` / `playbackHeaders.Referer` in `config/sources.json`
+2. Edit Highlight 2 and Results on the same Remote Config form. Highlight 2 keeps `/video-highlight/` paths. Results keeps `/kqbd/` (or the path you type) and leaves the score API host unchanged.
+3. Keep `type: "streaming"` only on `cakhia` and `socolive`
+4. Adding another streaming site requires a code change to `MATCH_STREAM_SITES`
 
 ---
 
@@ -301,7 +307,9 @@ Search is driven by each match’s **existing `kickoff`**. There are **no fixed 
 Rules:
 
 - Max 3 **pre-kickoff** attempts per source (`MATCH_URL_PRE_KICKOFF_MINUTES` length).
-- **Stop that source** as soon as a Match URL is saved (`MATCH_URL_FOUND` or `MATCH_URL_CONFIRMED`).
+- **Stop Match URL search on every website** as soon as one Match URL is saved (`MATCH_URL_FOUND` or `MATCH_URL_CONFIRMED`), including an admin URL.
+- An admin Match URL may be a Cakhia page, a Socolive page, or a page on another website.
+- If an admin Match URL stops working, automatic Match URL search starts again on Cakhia and Socolive.
 - After 3 pre-kickoff misses → `MATCH_URL_FAILED`; live window may still hunt.
 - List-page scrape is gated: if no fixture in this cycle still needs discovery, the Today page is not fetched.
 - Transient HTTP/DNS/timeout/403/404/Cloudflare errors do **not** burn an attempt.
@@ -374,14 +382,15 @@ Team names go through `Normalizer` + `config/teams.json`. Typical slug:
 ### MultiMatchScraper (`src/services/multiMatchScraper.js`)
 
 1. Only fixtures that still need Match URL discovery
-2. Axios GET list pages (`paths.lists` / `schedule`)
+2. Axios GET list pages (`paths.lists` / `schedule`) on Cakhia and Socolive
 3. Extract `truc-tiep/...` style links
-4. If list empty / Cloudflare → **Puppeteer** fallback for the list page
-5. Score each candidate against the FotMob fixture; keep the best accepted URL
-6. Ambiguous close scores → reject (avoid wrong Match URL)
+4. If one website is empty / Cloudflare-blocked and no Match URL is saved yet, search the other website with Axios
+5. Chrome/Puppeteer runs only when the other website also failed to supply a Match URL
+6. Score each candidate against the FotMob fixture; keep the best accepted URL
+7. Ambiguous close scores → reject (avoid wrong Match URL)
 
 Helper script to verify sites vs today’s fixtures: `node scripts/checkTodayMatchUrls.js`  
-(optional `CHECK_SOURCES=cakhia,xoilac`).
+(optional `CHECK_SOURCES=cakhia,socolive`).
 
 ---
 
@@ -398,7 +407,9 @@ Helper script to verify sites vs today’s fixtures: `node scripts/checkTodayMat
 ### Domain check
 
 - Telegram alert if enabled streaming domains are down or changed
-- If `DOMAIN_AUTO_UPDATE` is not `false`, a confirmed same-site move rewrites local `sources.json` (domains, Referer/Origin, notes, and the same host on `highlight2` / `results`)
+- The hourly check covers enabled Cakhia, Socolive, Highlight 2, and Results
+- If `DOMAIN_AUTO_UPDATE` is not `false`, a confirmed same-site move of that source's own host rewrites local `sources.json` (domains, Referer/Origin, notes, and any other source that still contains the old host string). Highlight 2 and Results update when their own pages redirect. A Socolive stream-host move does not rewrite them while those feeds use different hosts.
+- Every automatic `sources.json` domain update sends a Telegram alert. If Telegram does not accept that message, the next domain check sends it again.
 - Parking pages, extra redirects, and hosts that do not match the source selectors are alert-only
 - `USE_LOCAL_CONFIG=true` keeps the updated local file ahead of a stale GitHub copy
 - State: `data/domain-check-state.json`
@@ -464,14 +475,14 @@ Important Match URL fields:
 
 ```json
 {
-  "matchUrl": "https://cakhiazaa.tv/truc-tiep/...",
+  "matchUrl": "https://cakhiazcl.tv/truc-tiep/...",
   "matchUrlStatus": "MATCH_URL_CONFIRMED",
   "matchUrlAttempts": 1,
-  "sourcePages": { "cakhia": "https://cakhiazaa.tv/truc-tiep/..." },
+  "sourcePages": { "cakhia": "https://cakhiazcl.tv/truc-tiep/..." },
   "matchUrlSearch": {
     "sources": {
       "cakhia": {
-        "matchUrl": "https://cakhiazaa.tv/truc-tiep/...",
+        "matchUrl": "https://cakhiazcl.tv/truc-tiep/...",
         "status": "MATCH_URL_CONFIRMED",
         "attempts": 1,
         "liveAttempts": 0
@@ -542,7 +553,7 @@ AWS_Server/
 │   ├── streamExtractPolicy.js   # AVAILABLE/SEARCHING/FAILED
 │   ├── streamUrlHelper.js       # parse + score + MATCH_URL_STATUS
 │   └── jobQueue.js
-├── src/sources/                 # fotmob, espn, generic, xoilac, socolive, highlight
+├── src/sources/                 # fotmob, espn, generic, socolive, highlight
 ├── src/admin/                   # routes + publish / mainLive / feeds
 ├── src/browser/puppeteerManager.js
 ├── src/monitor/                 # telegram, domain, github, system, pm2

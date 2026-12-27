@@ -268,10 +268,10 @@ console.log('\n=== Source skip / retry policy ===');
   );
 
   const failed = decideSourceExtract({
-    sourceName: 'xoilac',
+    sourceName: 'socolive',
     streamSearch: {
       sources: {
-        xoilac: { status: 'FAILED', postKickoffAttempts: MAX_POST_KICKOFF_ATTEMPTS },
+        socolive: { status: 'FAILED', postKickoffAttempts: MAX_POST_KICKOFF_ATTEMPTS },
       },
     },
     matchUrlState: urlState,
@@ -325,12 +325,10 @@ console.log('\n=== Source skip / retry policy ===');
   }
 
   {
-    const names = ['cakhia', 'xoilac', 'phut', 'socolive'];
+    const names = ['cakhia', 'socolive'];
     const pages = {
-      cakhia: 'https://cakhiazaa.tv/truc-tiep/estoril-vs-casa-pia-ac/',
-      xoilac: 'https://xoilacxbg.tv/truc-tiep/estoril-vs-casa-pia-ac/',
-      phut: 'https://90phutzba.tv/truc-tiep/estoril-vs-casa-pia-ac/',
-      socolive: 'https://socoliveza.tv/truc-tiep/estoril-vs-casa-pia-ac/',
+      cakhia: 'https://cakhiazcl.tv/truc-tiep/estoril-vs-casa-pia-ac/',
+      socolive: 'https://socolivezbc.tv/truc-tiep/estoril-vs-casa-pia-ac/',
     };
     const estoril = {
       matchId: 'estoril_casa_pia_ac_20260920',
@@ -477,7 +475,7 @@ console.log('\n=== Source skip / retry policy ===');
       streams: [],
       streamSearch: {
         sources: {
-          mitomtm: {
+          socolive: {
             status: 'SEARCHING',
             lastError: "Attempted to use detached Frame 'ABC'",
             lastAttemptAt: 'z',
@@ -508,23 +506,23 @@ console.log('\n=== Source skip / retry policy ===');
 
   const hlsHits = findStreamPatterns(
     'const x = "https://cdn.livecdn.tv/live/abc/index.m3u8?token=1"; playurl="https://a.com/hls/master.m3u8"',
-    'https://xoilacxtr.tv/'
+    'https://cakhiazcl.tv/'
   );
   assert('Vietnamese HLS URL patterns are detected', hlsHits.length >= 1);
 
   const iframes = extractIframeSrcs(
     '<iframe data-src="https://player.example/embed/1"></iframe>',
-    'https://mitomtm.cc/'
+    'https://socolivezbc.tv/'
   );
   assert(
     'iframe data-src is detected',
     iframes.includes('https://player.example/embed/1')
   );
 
-  const xoilacWait = resolvePlayerWait({ name: 'xoilac' }, 25000);
+  const cakhiaWait = resolvePlayerWait({ name: 'cakhia' }, 25000);
   assert(
-    'xoilac gets a longer player wait than default',
-    xoilacWait.playerWaitTimeoutMs >= 10000 && xoilacWait.navigationTimeoutMs >= 28000
+    'cakhia uses the short player wait preset',
+    cakhiaWait.playerWaitTimeoutMs === 7000 && cakhiaWait.navigationTimeoutMs === 22000
   );
 
   assert(
@@ -631,7 +629,7 @@ async function runAsyncTests() {
         calls.push(['selector']);
       },
     };
-    await gotoMatchPage(page, 'https://xoilacxtr.tv/match', {
+    await gotoMatchPage(page, 'https://cakhiazcl.tv/match', {
       waitUntil: 'domcontentloaded',
       playerWaitUntil: 'networkidle2',
       playerWaitTimeoutMs: 1000,
@@ -652,7 +650,7 @@ async function runAsyncTests() {
         throw new Error('TimeoutError');
       },
     };
-    await gotoMatchPage(idleFailPage, 'https://mitomtm.cc/match', {
+    await gotoMatchPage(idleFailPage, 'https://socolivezbc.tv/match', {
       playerWaitUntil: 'networkidle2',
       playerWaitTimeoutMs: 10,
     });
@@ -944,7 +942,7 @@ async function runAsyncTests() {
   {
     let current = 0;
     let max = 0;
-    const names = ['cakhia', 'mitomtm', 'xoilac', 'socolive'];
+    const names = ['cakhia', 'socolive'];
     const sources = names.map((name) =>
       mockSource(name, async () => {
         current += 1;
@@ -994,13 +992,17 @@ async function runAsyncTests() {
             url: 'https://example.com/live.m3u8',
             active: true,
             validation: { ok: true },
-            headers: { Referer: 'https://cakhiazvm.tv/' },
+            headers: {
+              Referer: 'https://cakhiazcl.tv/',
+              Origin: 'https://cakhiazcl.tv',
+              'User-Agent': 'Mozilla/5.0 Test',
+            },
           },
         ],
         originalNames: { fotmob: { homeTeam: 'Manchester United' } },
-        sourcePages: { cakhia: 'https://cakhiazvm.tv/truc-tiep/man-utd-vs-liverpool/' },
+        sourcePages: { cakhia: 'https://cakhiazcl.tv/truc-tiep/man-utd-vs-liverpool/' },
         streamAttempts: { t0: true },
-        matchUrl: 'https://cakhiazvm.tv/truc-tiep/man-utd-vs-liverpool/',
+        matchUrl: 'https://cakhiazcl.tv/truc-tiep/man-utd-vs-liverpool/',
         streamSearch: { sources: { cakhia: { status: 'AVAILABLE' } } },
       },
     ]);
@@ -1052,6 +1054,11 @@ async function runAsyncTests() {
             url: 'https://live2.livefeedtextbox.com/live/channel24.m3u8',
             active: true,
             validation: { ok: true },
+            headers: {
+              Referer: 'https://cakhiazcl.tv/',
+              Origin: 'https://cakhiazcl.tv',
+              'User-Agent': 'Mozilla/5.0 Test',
+            },
           },
           {
             source: 'xoilac',
@@ -1060,16 +1067,21 @@ async function runAsyncTests() {
             url: 'https://live2.livefeedtextbox.com/live/channel24.m3u8',
             active: true,
             validation: { ok: true },
+            headers: {
+              Referer: 'https://cakhiazcl.tv/',
+              Origin: 'https://cakhiazcl.tv',
+              'User-Agent': 'Mozilla/5.0 Test',
+            },
           },
         ],
         sourcePages: {
-          cakhia: 'https://cakhiazvm.tv/truc-tiep/racing-santander-vs-villarreal/',
+          cakhia: 'https://cakhiazcl.tv/truc-tiep/racing-santander-vs-villarreal/',
           xoilac: 'https://xoilacxtr.tv/truc-tiep/racing-santander-vs-villarreal/',
         },
         matchUrlSearch: {
           sources: {
             cakhia: {
-              matchUrl: 'https://cakhiazvm.tv/truc-tiep/racing-santander-vs-villarreal/',
+              matchUrl: 'https://cakhiazcl.tv/truc-tiep/racing-santander-vs-villarreal/',
               status: 'MATCH_URL_CONFIRMED',
               confidence: 100,
             },

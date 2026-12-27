@@ -1,6 +1,5 @@
 const { StreamValidator } = require('../../services/streamValidator');
 const { flutterStreamName } = require('../../services/jsonGenerator');
-const { GenericStreamingSource } = require('../../sources/genericStreamingSource');
 const {
   playbackHeadersForClient,
   rawMainLivePlaybackHeaders,
@@ -19,11 +18,14 @@ const { logger } = require('../../utils/logger');
 const {
   looksLikeM3u8,
   resolveSourceFromUrl,
+  resolveMainLiveExtractSource,
   mainLiveExtractPlan,
   urlExtractPlan,
   matchUrlEntries,
   needsMainLiveExtract,
 } = require('./mainLiveExtractPolicy');
+const { createOtherMatchPageSource } = require('../../sources/otherMatchPageSource');
+const { resolveManualMatchUrlSource } = require('../../sources/matchStreamSites');
 
 function mapExtractedStream(raw, { sourceName, matchUrl, sourceConfig }) {
   // Map captured headers and explicit source playback headers only.
@@ -92,23 +94,12 @@ async function extractMainLiveStreams({ pipeline, matchUrl, sourceName, savedStr
 
   const config = await pipeline.configLoader.load();
   const sources = pipeline.buildStreamingSources(config.sources);
-  let source = resolveSourceFromUrl(sources, url, sourceName);
+  let source = resolveMainLiveExtractSource(sources, url, sourceName);
   if (!source) {
-    let origin = '';
-    try {
-      origin = new URL(url).origin;
-    } catch {
-      origin = '';
-    }
-    source = new GenericStreamingSource({
-      name: sourceName || 'generic',
-      config: {
-        name: sourceName || 'generic',
-        type: 'streaming',
-        enabled: true,
-        domains: origin ? [origin] : [],
-      },
-      browserManager: pipeline.browser,
+    source = createOtherMatchPageSource({
+      name: resolveManualMatchUrlSource(sourceName, url),
+      matchUrl: url,
+      browser: pipeline.browser,
       normalizer: pipeline.normalizer,
     });
   }
@@ -310,6 +301,7 @@ async function extractAndPublishMainLive(ctx, matchId, { actor = 'admin', force 
 module.exports = {
   looksLikeM3u8,
   resolveSourceFromUrl,
+  resolveMainLiveExtractSource,
   mainLiveExtractPlan,
   urlExtractPlan,
   matchUrlEntries,

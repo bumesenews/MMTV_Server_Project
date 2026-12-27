@@ -291,16 +291,16 @@ async function main() {
       [
         {
           url: 'https://cdn.example/live/other.m3u8',
-          source: 'xoilac',
+          source: 'other',
           quality: 'HD',
           headers: {},
           validation: { ok: true, state: 'OK', reason: 'OK' },
         },
       ],
-      { name: 'xoilac', domains: ['https://xoilac.example/'] }
+      { name: 'other', domains: ['https://other.example/'] }
     ),
-    matchUrl: 'https://xoilac.example/match/live',
-    sourceName: 'xoilac',
+    matchUrl: 'https://other.example/match/live',
+    sourceName: 'other',
   });
   assert(
     'an unrelated source stays unpublished without captured headers',
@@ -310,14 +310,14 @@ async function main() {
   const unrelated = mapExtractedStream(
     {
       url: 'https://cdn.example/live/other.m3u8',
-      source: 'xoilac',
+      source: 'other',
       headers: {},
       validation: { ok: true, state: 'OK', reason: 'OK' },
     },
     {
-      sourceName: 'xoilac',
-      matchUrl: 'https://xoilac.example/match/live',
-      sourceConfig: { name: 'xoilac', domains: ['https://xoilac.example/'] },
+      sourceName: 'other',
+      matchUrl: 'https://other.example/match/live',
+      sourceConfig: { name: 'other', domains: ['https://other.example/'] },
     }
   );
   assert(
@@ -351,7 +351,7 @@ async function main() {
   const neighbor403 = mapRow(blocked403());
   const neighborOrdinary = mapRow({
     url: 'https://cdn.example/live/neighbor.m3u8',
-    source: 'xoilac',
+    source: 'other',
     quality: 'HD',
     headers: {},
     validation: { ok: true, state: 'OK', reason: 'OK' },

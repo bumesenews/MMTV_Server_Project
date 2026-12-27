@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const { JsonStore } = require('../store/jsonStore');
 const { applyAdminMatchUrl } = require('../../utils/matchUrlDiscovery');
 const { fillOriginFromReferer } = require('../../utils/streamHeaders');
+const { resolveManualMatchUrlSource } = require('../../sources/matchStreamSites');
 
 function newId() {
   return crypto.randomUUID();
@@ -241,16 +242,9 @@ class OverrideService {
   }
 
   addManualMatchUrl(matchId, input = {}) {
-    const source = String(input.source || '').trim().toLowerCase();
     const url = String(input.url || input.matchUrl || '').trim();
-    if (!source) throw new Error('Source is required (e.g. cakhia, xoilac)');
     if (!url) throw new Error('Match URL is required');
-    try {
-      const parsed = new URL(url);
-      if (!/^https?:$/i.test(parsed.protocol)) throw new Error('Invalid URL protocol');
-    } catch {
-      throw new Error('Invalid Match URL');
-    }
+    const source = resolveManualMatchUrlSource(input.source, url);
 
     const all = this.all();
     const current = all[matchId] || defaultOverride();
@@ -301,12 +295,8 @@ class OverrideService {
     const overrides = this.all();
     const SOURCE_PRIORITY = {
       manual: 1000,
-      luongson: 500,
       cakhia: 450,
-      xoilac: 400,
-      '90phut': 350,
-      yyzb: 300,
-      socolive: 250,
+      socolive: 300,
       ...(priorityMap || {}),
     };
 

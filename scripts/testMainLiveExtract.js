@@ -2,6 +2,7 @@ const assert = require('assert');
 const {
   looksLikeM3u8,
   resolveSourceFromUrl,
+  resolveMainLiveExtractSource,
   needsMainLiveExtract,
 } = require('../src/admin/services/mainLiveExtractPolicy');
 const { mapExtractedStream } = require('../src/admin/services/mainLiveExtract');
@@ -12,26 +13,35 @@ function source(name, domains) {
 }
 
 const sources = [
-  source('cakhia', ['https://cakhiazaa.tv/']),
-  source('xoilac', ['https://xoilacxtr.tv/']),
-  source('socolive', ['https://socolivepp.tv/']),
+  source('cakhia', ['https://cakhiazcl.tv/']),
+  source('socolive', ['https://socolivezbc.tv/']),
 ];
 
 assert.strictEqual(looksLikeM3u8('https://cdn.example/live/index.m3u8'), true);
 assert.strictEqual(looksLikeM3u8('https://cakhiazaa.tv/truc-tiep/abc'), false);
 
 assert.strictEqual(
-  resolveSourceFromUrl(sources, 'https://cakhiazaa.tv/truc-tiep/foo', '').name,
+  resolveSourceFromUrl(sources, 'https://cakhiazcl.tv/truc-tiep/foo', '').name,
   'cakhia'
 );
 assert.strictEqual(
-  resolveSourceFromUrl(sources, 'https://other.example/match', 'xoilac').name,
-  'xoilac'
+  resolveSourceFromUrl(sources, 'https://other.example/match', 'socolive').name,
+  'socolive'
 );
 assert.strictEqual(
   resolveSourceFromUrl(sources, 'https://unknown.example/match', ''),
   null,
-  'unknown host uses the generic extractor, not the first source'
+  'unknown host does not inherit the first source'
+);
+assert.strictEqual(
+  resolveMainLiveExtractSource(sources, 'https://unknown.example/match', 'socolive'),
+  null,
+  'other-website host does not use the Socolive parser'
+);
+assert.strictEqual(
+  resolveMainLiveExtractSource(sources, 'https://cakhiazcl.tv/truc-tiep/foo', 'other').name,
+  'cakhia',
+  'Cakhia host still uses the Cakhia source'
 );
 
 const kickoff = 1_700_000_000;

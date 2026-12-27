@@ -187,7 +187,7 @@ class StreamValidator {
   }
 
   /**
-   * Some CDNs (livefeedtextbox) accept Socolive Referer but reject Xoilac's.
+   * Some CDNs (livefeedtextbox) accept the Socolive Referer and reject another site's.
    * After 401/403, try other configured playback Referers, then a known CDN map.
    */
   authFallbackHeaders({ sourceConfig, matchPageUrl, retryHeaders, streamUrl, stream } = {}) {

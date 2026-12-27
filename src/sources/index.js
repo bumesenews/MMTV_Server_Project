@@ -1,7 +1,5 @@
 const { FotMobSource } = require('./fotmob');
-const { LuongSonSource } = require('./luongson');
 const { SocoliveSource } = require('./socolive');
-const { XoilacSource } = require('./xoilac');
 const { HighlightSource } = require('./highlight');
 const { GenericStreamingSource } = require('./genericStreamingSource');
 const {
@@ -14,9 +12,7 @@ const {
 
 module.exports = {
   FotMobSource,
-  LuongSonSource,
   SocoliveSource,
-  XoilacSource,
   HighlightSource,
   GenericStreamingSource,
   PARSER_REGISTRY,

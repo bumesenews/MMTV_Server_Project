@@ -6,6 +6,7 @@ const { enrichMatchState } = require('./statusService');
 const { decryptMatchesList } = require('../utils/streamUrlCrypto');
 const { isFalseEnglishPremierLabel } = require('../utils/normalize');
 const { isHttp403BlockedStream } = require('../utils/streamExtractPolicy');
+const { stripRetiredStreamingMatch } = require('../sources/matchStreamSites');
 const {
   PREPARING_LEAD_MIN,
   resolveAutoClockStatus,
@@ -195,6 +196,8 @@ function mergeSourceSearchEntry(prev, incoming) {
     status: nextUrl || !prevUrl ? n.status || p.status : p.status || n.status,
     // Admin-stamped URLs must survive empty FotMob / discovery shells
     manual: Boolean(p.manual || n.manual),
+    broken: n.broken != null ? Boolean(n.broken) : Boolean(p.broken),
+    brokenAt: n.broken === false ? null : n.brokenAt || p.brokenAt || null,
   };
 }
 
@@ -311,7 +314,7 @@ function combineMatchRecords(prev, incoming) {
       h2h: incoming.h2h != null ? incoming.h2h : prev.h2h != null ? prev.h2h : null,
       streamsCleared: true,
     });
-    return { next, streamsAdded: 0 };
+    return { next: stripRetiredStreamingMatch(next), streamsAdded: 0 };
   }
 
   const mergedStreams = mergeStreamLists(prev.streams || [], incoming.streams || [], {
@@ -388,7 +391,7 @@ function combineMatchRecords(prev, incoming) {
     lastAttemptAt: incoming.lastAttemptAt || prev.lastAttemptAt || null,
     h2h: incoming.h2h != null ? incoming.h2h : prev.h2h != null ? prev.h2h : null,
   });
-  return { next, streamsAdded: mergedStreams.added };
+  return { next: stripRetiredStreamingMatch(next), streamsAdded: mergedStreams.added };
 }
 
 /**

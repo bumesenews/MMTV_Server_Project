@@ -10,6 +10,7 @@ const {
   playbackHeadersReady,
   reuseSavedPlaybackHeaders,
   streamsHaveRequiredPlaybackHeaders,
+  streamsReadyWithoutBrowserCapture,
 } = require('../src/utils/streamHeaders');
 const {
   chromeMemoryDecision,
@@ -108,6 +109,39 @@ async function main() {
     assert('headers are complete', streamsHaveRequiredPlaybackHeaders(streams));
   }
 
+  console.log('\n=== Validated publishable stream skips Chrome ===');
+  {
+    let chromeOpened = 0;
+    const publishable = {
+      url: 'https://cdn.example/ready.m3u8',
+      source: 'cakhia',
+      active: true,
+      validation: { ok: true },
+      headers: {
+        Referer: 'https://ck.example/',
+        Origin: 'https://ck.example',
+        'User-Agent': 'Mozilla/5.0',
+      },
+    };
+    const streams = await extractStreamsAxiosThenPuppeteer({
+      matchPageUrl: 'https://example.test/match',
+      sourceName: 'cakhia',
+      config: { name: 'cakhia' },
+      browser: fakeBrowser(() => {
+        chromeOpened += 1;
+      }),
+      capturePlaybackHeaders: true,
+      validateStreams: validateOk,
+      axiosExtract: async () => [publishable],
+    });
+    assert('validated Referer/UA/Origin stream stays playable', streams[0]?.url === publishable.url);
+    assert(
+      'cookie-optional validated stream does not open Chrome',
+      chromeOpened === 0 && streamsReadyWithoutBrowserCapture(streams, { name: 'cakhia' })
+    );
+    assert('skipped capture is not left pending', streams[0]?.headersPending !== true);
+  }
+
   console.log('\n=== Missing headers use Chrome ===');
   {
     let chromeOpened = 0;
@@ -129,9 +163,38 @@ async function main() {
       axiosExtract: async () => [bare],
     });
     delete process.env.CHROME_HEADER_MIN_FREE_MB;
-    assert('missing cookie opens Chrome', chromeOpened === 1);
+    assert('missing playback headers open Chrome', chromeOpened === 1);
     assert('axios stream kept after Chrome failure', streams[0]?.url === bare.url);
     assert('failed header capture stays pending for retry', streams.headersPending === true);
+  }
+
+  console.log('\n=== Cookie-required source still uses Chrome ===');
+  {
+    let chromeOpened = 0;
+    const noCookie = {
+      url: 'https://cdn.example/cookie.m3u8',
+      source: 'cookiecdn',
+      headers: {
+        Referer: 'https://ck.example/',
+        Origin: 'https://ck.example',
+        'User-Agent': 'Mozilla/5.0',
+      },
+    };
+    process.env.CHROME_HEADER_MIN_FREE_MB = '1';
+    const streams = await extractStreamsAxiosThenPuppeteer({
+      matchPageUrl: 'https://example.test/match',
+      sourceName: 'cookiecdn',
+      config: { name: 'cookiecdn', cookieRequired: true },
+      browser: fakeBrowser(() => {
+        chromeOpened += 1;
+      }),
+      capturePlaybackHeaders: true,
+      validateStreams: validateOk,
+      axiosExtract: async () => [noCookie],
+    });
+    delete process.env.CHROME_HEADER_MIN_FREE_MB;
+    assert('cookie-required stream still opens Chrome', chromeOpened === 1);
+    assert('cookie-required capture failure stays pending', streams.headersPending === true);
   }
 
   console.log('\n=== Invalid axios stream keeps Puppeteer fallback ===');
@@ -203,8 +266,6 @@ async function main() {
       source: 'cakhia',
       headers: {
         Referer: 'https://ck.example/',
-        Origin: 'https://ck.example',
-        'User-Agent': 'Mozilla/5.0',
       },
     };
     const streams = await extractStreamsAxiosThenPuppeteer({
@@ -245,7 +306,7 @@ async function main() {
         matchId: 'shape',
         homeTeam: 'Home',
         awayTeam: 'Away',
-        kickoff: '2026-12-26T21:30:00.000+06:30',
+        kickoff: '2026-12-28T21:30:00.000+06:30',
         status: 'LIVE',
         streams: [{ ...readyStream, name: 'JOHAN', quality: 'HD JOHAN' }],
       },
@@ -345,7 +406,7 @@ async function main() {
         matchId: 'pending-headers',
         homeTeam: 'Home',
         awayTeam: 'Away',
-        kickoff: '2026-12-26T21:30:00.000+06:30',
+        kickoff: '2026-12-28T21:30:00.000+06:30',
         status: 'LIVE',
         streams: [
           { ...readyStream, name: 'JOHAN', quality: 'HD JOHAN' },
@@ -388,7 +449,7 @@ async function main() {
       [
         {
           url: shared,
-          source: 'xoilac',
+          source: 'socolive',
           headers: { Referer: 'https://xl.example/' },
         },
       ],
@@ -436,7 +497,7 @@ async function main() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mainlive-preserve-'));
     const service = new MainLiveService(dir);
     const page = 'https://cakhiazaa.tv/truc-tiep/preserve';
-    const other = 'https://xoilac.example/truc-tiep/other';
+    const other = 'https://socolive.example/truc-tiep/other';
     service.store.write({
       matches: {
         ml1: {
@@ -481,7 +542,7 @@ async function main() {
     const pageSaved = savedStreamsForPage(
       [
         { url: 'https://cdn.example/mainlive.m3u8', pageUrl: page, source: 'cakhia' },
-        { url: 'https://cdn.example/other.m3u8', pageUrl: other, source: 'xoilac' },
+        { url: 'https://cdn.example/other.m3u8', pageUrl: other, source: 'socolive' },
       ],
       page
     );

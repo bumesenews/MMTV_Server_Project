@@ -17,7 +17,7 @@ const {
   inferPlayerReferer,
   mergeCookieHeaders,
   normalizeCookieHeader,
-  streamsHaveRequiredPlaybackHeaders,
+  streamsReadyWithoutBrowserCapture,
   reuseSavedPlaybackHeaders,
 } = require('../utils/streamHeaders');
 const {
@@ -966,7 +966,46 @@ async function extractStreamsAxiosThenPuppeteer({
 
   const closePagesAfterTimeout = async () => {
     if (!browser || typeof browser.closeOpenPages !== 'function') return;
-    await browser.closeOpenPages({ owner: 'extract' }).catch(() => {});
+    await withTimeout(
+      browser.closeOpenPages({ owner: 'extract' }),
+      4000,
+      'CHROME_PAGE_CLOSE_TIMEOUT'
+    ).catch(() => {});
+  };
+
+  const canRetireBrowserNow = () => {
+    if (!browser) return false;
+    if (typeof browser.canRetireBrowser === 'function') return browser.canRetireBrowser();
+    if (typeof browser.canCloseBrowser === 'function') return browser.canCloseBrowser();
+    return true;
+  };
+
+  const closeChromeAfterTimeout = async (reason) => {
+    if (!browser || typeof browser.close !== 'function') return false;
+    if (!canRetireBrowserNow()) {
+      logger.warn(`${sourceName} skip Chrome close — another owner still holds the browser`, {
+        source: sourceName,
+        reason,
+      });
+      await closePagesAfterTimeout();
+      return false;
+    }
+    logger.warn(`${sourceName} closing Chrome after extraction timeout`, {
+      source: sourceName,
+      reason,
+    });
+    await withTimeout(
+      browser.close({ force: true, retire: true }),
+      5000,
+      'CHROME_BROWSER_CLOSE_TIMEOUT'
+    ).catch(() => {});
+    if (typeof browser.forceKillPid === 'function') {
+      const pid = browser.browserPid || browser._lastBrowserPid;
+      if (pid && typeof browser.isBrowserProcessAlive === 'function' && browser.isBrowserProcessAlive()) {
+        browser.forceKillPid(pid);
+      }
+    }
+    return true;
   };
 
   const timeoutOptions = { playerWait, settleMs: puppeteerSettleMs };
@@ -982,30 +1021,18 @@ async function extractStreamsAxiosThenPuppeteer({
               reason: err.code || err.message,
               timeoutMs,
             });
+            const timedOut =
+              err.code === 'HEADER_CAPTURE_TIMEOUT' || err.code === 'STREAM_EXTRACT_TIMEOUT';
+            if (timedOut) {
+              await closeChromeAfterTimeout(err.code);
+            } else {
+              await closePagesAfterTimeout();
+            }
             const released = await settleTimedOutWork(task, {
               cleanup: closePagesAfterTimeout,
-              settleMs: 10000,
+              settleMs: timedOut ? 3000 : 10000,
               onStuck: async () => {
-                if (!browser) return;
-                const canRetire =
-                  typeof browser.canRetireBrowser === 'function'
-                    ? browser.canRetireBrowser()
-                    : typeof browser.canCloseBrowser === 'function'
-                      ? browser.canCloseBrowser()
-                      : true;
-                if (!canRetire) {
-                  logger.warn(`${sourceName} skip Chrome close — another owner still holds the browser`, {
-                    source: sourceName,
-                  });
-                  await closePagesAfterTimeout();
-                  return;
-                }
-                if (typeof browser.close === 'function') {
-                  logger.warn(`${sourceName} closing Chrome after stuck extraction cleanup`, {
-                    source: sourceName,
-                  });
-                  await browser.close({ force: true, retire: true });
-                }
+                await closeChromeAfterTimeout(err.code || 'stuck_cleanup');
               },
             });
             let recovered = released;
@@ -1106,13 +1133,17 @@ async function extractStreamsAxiosThenPuppeteer({
       method: 'axios',
     });
     const prepared = reuseSavedPlaybackHeaders(result.streams, savedStreams);
-    if (streamsHaveRequiredPlaybackHeaders(prepared)) {
+    if (streamsReadyWithoutBrowserCapture(prepared, config)) {
       logger.info(`${sourceName} Chrome header capture skipped`, {
         source: sourceName,
         reason: 'validated_stream_headers_ready',
         freeMb: readAvailableMemoryMb(),
       });
-      return prepared;
+      return prepared.map((stream) => ({
+        ...stream,
+        keepPlaybackHeaders: true,
+        headersPending: false,
+      }));
     }
     const markPending = (rows) => {
       const deferred = (rows || []).map((stream) => ({ ...stream, headersPending: true }));
@@ -1155,7 +1186,7 @@ async function extractStreamsAxiosThenPuppeteer({
         mergeBrowserPlaybackStreams(prepared, browserStreams),
         browserStreams?.playbackCookie
       );
-      if (merged.length && streamsHaveRequiredPlaybackHeaders(merged)) {
+      if (merged.length && streamsReadyWithoutBrowserCapture(merged, config)) {
         logger.info(`${sourceName} Chrome header capture completed`, {
           source: sourceName,
           count: merged.length,

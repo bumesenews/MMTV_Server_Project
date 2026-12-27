@@ -10,6 +10,7 @@ const {
   buildResultsDelivery,
   resolveResultsSource,
   resolveLiveResultsPage,
+  SOURCE_PAGE,
 } = require('./resultsSource');
 const { filterResultsToMatchFixtures } = require('./resultsMatchFilter');
 
@@ -207,11 +208,22 @@ function createResultsPipeline({
   };
 }
 
+function configuredResultsPage(env = process.env) {
+  try {
+    const file = path.resolve(process.cwd(), env.LOCAL_CONFIG_DIR || './config', 'sources.json');
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const source = (doc.sources || []).find((item) => item?.name === 'results');
+    return resolveResultsSource(source).page;
+  } catch {
+    return SOURCE_PAGE;
+  }
+}
+
 function readResultsStatus(env = process.env) {
   const status = readStatus(env);
   return {
     timezone: ZONE,
-    source: SOURCE_PAGE,
+    source: configuredResultsPage(env),
     sourceStatus: status.sourceStatus || 'unknown',
     count: Number(status.count) || 0,
     dates: status.dates || [],

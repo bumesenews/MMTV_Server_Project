@@ -97,6 +97,7 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 .badge.fotmob { color: #d7ecff; background: #1d4f78; border-color: #3d7eae; }
 .badge.espn { color: #fff4d6; background: #7a4b12; border-color: #c48a2a; }
 .badge.socolive { color: #e8fff4; background: #1b5c45; border-color: #2f9a72; }
+.badge.cakhia { color: #eef6ff; background: #1d4f78; border-color: #3d7eae; }
 .fixture-chain { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin: 0.4rem 0 0.8rem; }
 .fixture-chain span.arrow { color: var(--muted); }
 .nav-badge {
@@ -159,7 +160,7 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 }
 .ml-url-row {
   display: grid;
-  grid-template-columns: minmax(6.5rem, 8.5rem) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(7.5rem, 10rem) minmax(0, 1fr) auto;
   gap: 0.55rem;
   align-items: end;
   min-width: 0;
@@ -179,7 +180,7 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 }
 .ml-stream-top {
   display: grid;
-  grid-template-columns: minmax(6.5rem, 8.5rem) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(7.5rem, 10rem) minmax(0, 1fr) auto;
   gap: 0.55rem;
   align-items: end;
   min-width: 0;

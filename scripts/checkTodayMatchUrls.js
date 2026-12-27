@@ -10,6 +10,7 @@ const https = require('https');
 const http = require('http');
 const { Normalizer } = require('../src/utils/normalize');
 const { MultiMatchScraper } = require('../src/services/multiMatchScraper');
+const { applyMatchStreamAllowlist } = require('../src/sources/matchStreamSites');
 
 const ROOT = path.join(__dirname, '..');
 const FEED_URL =
@@ -67,8 +68,8 @@ function fixtureYangonDateKey(m) {
 }
 
 async function main() {
-  const sourcesDoc = JSON.parse(
-    fs.readFileSync(path.join(ROOT, 'config/sources.json'), 'utf8')
+  const sourcesDoc = applyMatchStreamAllowlist(
+    JSON.parse(fs.readFileSync(path.join(ROOT, 'config/sources.json'), 'utf8'))
   );
   const teamsDoc = JSON.parse(fs.readFileSync(path.join(ROOT, 'config/teams.json'), 'utf8'));
   const normalizer = new Normalizer({ teams: teamsDoc.teams || [] });

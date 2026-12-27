@@ -275,6 +275,53 @@ async function main() {
     assert('Results released only its own lock', pipeline.resultsRunning === false);
   }
 
+  console.log('\n=== News keeps running when Matches queues behind it ===');
+  {
+    const newsAgent = require('../src/news/newsAgent');
+    const originalTick = newsAgent.runNewsTick;
+    const pipeline = new Pipeline({
+      PIPELINE_MAX_RUN_MS: '300000',
+      NEWS_ENABLED: 'true',
+      NEWS_GITHUB_ENABLED: 'false',
+      NEWS_TELEGRAM_ENABLED: 'false',
+      NEWS_PUSH_ENABLED: 'false',
+    });
+    pipeline.expireStaleMatches = async () => ({ ok: true });
+    pipeline.hasLiveExtractDemand = () => false;
+    pipeline.monitoring = { domainMonitor: { running: false } };
+    pipeline.browser.isConnected = () => false;
+    pipeline.browser.openPages = 0;
+    pipeline.browser._pageWaitQueue = [];
+    let sawQueuedMatches = false;
+    let healthIgnoredQueuedMatches = false;
+    newsAgent.runNewsTick = async ({ getHealth }) => {
+      const queued = await pipeline.run();
+      sawQueuedMatches = queued.queued === true && pipeline._pendingMatches === true;
+      const health = await getHealth();
+      healthIgnoredQueuedMatches = health?.pending?.matches === false;
+      return {
+        ok: sawQueuedMatches && healthIgnoredQueuedMatches,
+        paused: !healthIgnoredQueuedMatches,
+        reason: healthIgnoredQueuedMatches ? null : 'pending_matches',
+        processed: healthIgnoredQueuedMatches ? 1 : 0,
+      };
+    };
+    const realRun = pipeline.run.bind(pipeline);
+    pipeline.run = async (...args) => {
+      if (pipeline.newsRunning) return realRun(...args);
+      pipeline._pendingMatches = false;
+      return { ok: true, reason: 'stubbed_drain' };
+    };
+    try {
+      const news = await pipeline.runNews();
+      assert('Matches queues while News owns the slot', sawQueuedMatches);
+      assert('News health ignores Matches queued behind the current news tick', healthIgnoredQueuedMatches);
+      assert('News tick completes instead of pausing for its own queued Matches job', news.ok === true && news.paused !== true);
+    } finally {
+      newsAgent.runNewsTick = originalTick;
+    }
+  }
+
   console.log('\n=== Asia/Yangon cron schedules unchanged ===');
   assert('Matches cron every 5 min', DEFAULT_CRONS.PIPELINE_CRON === '*/5 * * * *');
   assert('Highlights 05:00 and 08:00', DEFAULT_CRONS.HIGHLIGHT_CRON === '0 5,8 * * *');

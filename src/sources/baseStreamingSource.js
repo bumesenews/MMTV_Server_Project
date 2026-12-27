@@ -22,20 +22,6 @@ const DEFAULT_M3U8_PATTERNS = [
 ];
 
 const SOURCE_PLAYER_WAIT = {
-  xoilac: {
-    waitAfterLoadMs: 5500,
-    playerWaitTimeoutMs: 10000,
-    navigationTimeoutMs: 28000,
-    iframeRetries: 3,
-    retryBackoffMs: 800,
-  },
-  mitomtm: {
-    waitAfterLoadMs: 4000,
-    playerWaitTimeoutMs: 7000,
-    navigationTimeoutMs: 22000,
-    iframeRetries: 2,
-    retryBackoffMs: 1500,
-  },
   cakhia: {
     waitAfterLoadMs: 4000,
     playerWaitTimeoutMs: 7000,

@@ -20,6 +20,10 @@ const {
   finalizeMatchUrlStatus,
   getSourceMatchUrlState,
   sourceHasSavedMatchUrl,
+  fixtureHasAnySavedMatchUrl,
+  markManualMatchUrlBroken,
+  clearManualMatchUrlBroken,
+  manualMatchUrlStoppedWorking,
   matchUrlHuntCatchupSlot,
   matchUrlJobKey,
   isTransientDiscoverError,
@@ -27,6 +31,8 @@ const {
 } = require('../utils/matchUrlDiscovery');
 const { MATCH_URL_STATUS } = require('../utils/streamUrlHelper');
 const { selectedServerNameSet } = require('../utils/streamServerName');
+const { isOtherMatchUrlSource } = require('../sources/matchStreamSites');
+const { createOtherMatchPageSource } = require('../sources/otherMatchPageSource');
 const { JobQueue, scraperConcurrency } = require('../utils/jobQueue');
 const {
   STREAM_SOURCE_STATUS,
@@ -51,6 +57,7 @@ const {
   sourceNeedsMorePlayerStreams,
 } = require('../utils/streamExtractPolicy');
 const { isFlutterPublishableStream } = require('../utils/streamHeaders');
+const { shouldSkipPuppeteerListFallback } = require('./multiMatchScraper');
 
 /**
  * Production multi-source streaming extraction engine (matches.json).
@@ -187,7 +194,7 @@ class StreamEngine {
     if (mins == null) return false;
     if (mins > STREAM_EXTRACT_LEAD_MIN) return false;
     if (mins <= -STREAM_SEARCH_STOP_AFTER_MIN) return false;
-    return this.sources.some((s) => {
+    return this.sourcesForExtract(fixture).some((s) => {
       if (!sourceHasSavedMatchUrl(getSourceMatchUrlState(fixture, s.name))) return false;
       const st = readSourceExtractState(fixture?.streamSearch, s.name);
       if (
@@ -208,7 +215,7 @@ class StreamEngine {
     const mins = minutesUntilKickoff(fixture?.kickoff);
     if (mins == null || mins > STREAM_EXTRACT_LEAD_MIN) return false;
     if (mins <= -STREAM_SEARCH_STOP_AFTER_MIN) return false;
-    return this.sources.some((s) => {
+    return this.sourcesForExtract(fixture).some((s) => {
       if (!sourceHasSavedMatchUrl(getSourceMatchUrlState(fixture, s.name))) return false;
       const st = readSourceExtractState(fixture?.streamSearch, s.name);
       if (
@@ -219,6 +226,34 @@ class StreamEngine {
       }
       return sourceNeedsMorePlayerStreams(fixture, s.name);
     });
+  }
+
+  otherManualExtractSources(fixture) {
+    const browser = this.sources.find((source) => source?.browser)?.browser || null;
+    const normalizer = this.sources.find((source) => source?.normalizer)?.normalizer || null;
+    const names = new Set([
+      ...Object.keys(fixture?.matchUrlSearch?.sources || {}),
+      ...Object.keys(fixture?.sourcePages || {}),
+    ]);
+    const out = [];
+    for (const name of names) {
+      if (!isOtherMatchUrlSource(name)) continue;
+      const state = getSourceMatchUrlState(fixture, name);
+      if (!state.matchUrl) continue;
+      out.push(
+        createOtherMatchPageSource({
+          name,
+          matchUrl: state.matchUrl,
+          browser,
+          normalizer,
+        })
+      );
+    }
+    return out;
+  }
+
+  sourcesForExtract(fixture) {
+    return [...this.sources, ...this.otherManualExtractSources(fixture)];
   }
 
   catchupSlot() {
@@ -261,7 +296,7 @@ class StreamEngine {
     if (!slot) return catchup;
 
     const search = this.ensureStreamSearch(fixture);
-    const anyDue = this.sources.some((s) => {
+    const anyDue = this.sourcesForExtract(fixture).some((s) => {
       const decision = decideSourceExtract({
         sourceName: s.name,
         streamSearch: search,
@@ -330,7 +365,7 @@ class StreamEngine {
     if (!list.length) return [];
 
     // Discover per source and persist Match URLs as soon as a site succeeds.
-    // Dead mirrors (DNS) must not block Cakhia/Xoilac hits from being saved.
+    // Dead mirrors (DNS) must not block Cakhia or Socolive hits from being saved.
     const workingById = new Map(list.map((f) => [f.matchId, f]));
     const urlBySourceMatch = {};
     const mergeSourceHits = (sourceName, matches) => {
@@ -507,7 +542,7 @@ class StreamEngine {
           sources: { ...(streamSearch.sources || {}) },
         };
 
-        for (const source of this.sources) {
+        for (const source of this.sourcesForExtract(base)) {
           const urlState = getSourceMatchUrlState(base, source.name);
           const found = urlBySourceMatch[source.name]?.get(base.matchId);
           const matchUrl =
@@ -710,7 +745,7 @@ class StreamEngine {
     }
     const first = (match?.streams || []).find((s) => isValidatedStream(s));
     const sourceConfigs = {};
-    for (const src of this.sources) {
+    for (const src of this.sourcesForExtract(match)) {
       if (src?.name) sourceConfigs[src.name] = src.config || {};
     }
     return {
@@ -955,6 +990,29 @@ class StreamEngine {
         streamAttempts: this.syncLegacyAttempts(streamSearch, mins),
       };
 
+      const urlState = getSourceMatchUrlState(next, source.name);
+      if (urlState.manual && urlState.matchUrl) {
+        const hadValidatedStream = (working.streams || []).some(
+          (stream) =>
+            String(stream?.source || '').toLowerCase() === source.name &&
+            stream?.validation?.ok === true
+        );
+        if (playable.length) {
+          next = clearManualMatchUrlBroken(next, source.name);
+        } else if (
+          error !== 'HEADER_CAPTURE_DEFERRED' &&
+          manualMatchUrlStoppedWorking({
+            playableCount: playable.length,
+            error,
+            minutesUntilKickoff: mins,
+            hadValidatedStream:
+              hadValidatedStream || previous.status === 'AVAILABLE' || previous.extractPassComplete,
+          })
+        ) {
+          next = markManualMatchUrlBroken(next, source.name);
+        }
+      }
+
       if (publishable.length) {
         next = this.merger.mergeMatch(next, [
           {
@@ -1002,7 +1060,13 @@ class StreamEngine {
       ...Object.keys(this.lastDiscoverMeta || {}),
     ]);
 
-    for (const source of this.sources) {
+    const orderedSources = [...this.sources].sort((a, b) => {
+      const aFound = urlBySourceMatch[a.name]?.get(fixture.matchId)?.matchUrl ? 1 : 0;
+      const bFound = urlBySourceMatch[b.name]?.get(fixture.matchId)?.matchUrl ? 1 : 0;
+      return bFound - aFound;
+    });
+
+    for (const source of orderedSources) {
       if (!completed.has(source.name)) continue;
       const found = urlBySourceMatch[source.name]?.get(fixture.matchId);
         if (needsMatchUrlDiscovery(next, source.name, nowSec)) {
@@ -1042,16 +1106,135 @@ class StreamEngine {
     return finalizeMatchUrlStatus(next, nowSec);
   }
 
+  knownMatchUrlRows(fixtures, sourceName) {
+    const known = [];
+    for (const f of fixtures || []) {
+      const st = getSourceMatchUrlState(f, sourceName);
+      if (!sourceHasSavedMatchUrl(st) || st.broken) continue;
+      known.push({
+        matchId: f.matchId,
+        matchUrl: st.matchUrl,
+        matchUrlStatus: st.status,
+        confidence: st.confidence,
+        source: sourceName,
+        originalNames: f.originalNames,
+      });
+    }
+    return known;
+  }
+
+  dueMatchUrlFixtures(fixtures, sourceName, nowSec, bySource = {}) {
+    return (fixtures || []).filter((f) => {
+      if (fixtureHasAnySavedMatchUrl(f)) return false;
+      if (this.fixtureHasPeerMatchUrl(f, sourceName, bySource)) return false;
+      return needsMatchUrlDiscovery(f, sourceName, nowSec);
+    });
+  }
+
+  mergeDiscoveredMatchUrls(known, found) {
+    const merged = [...known];
+    const seen = new Set(known.map((k) => k.matchId));
+    let newlyFound = 0;
+    for (const m of found || []) {
+      if (m?.matchId && m.matchUrl && !seen.has(m.matchId)) {
+        merged.push(m);
+        seen.add(m.matchId);
+        newlyFound += 1;
+      }
+    }
+    return { merged, newlyFound };
+  }
+
+  fixtureHasPeerMatchUrl(fixture, blockedName, bySource) {
+    for (const source of this.sources) {
+      if (!source?.name || source.name === blockedName) continue;
+      const peerState = getSourceMatchUrlState(fixture, source.name);
+      if (sourceHasSavedMatchUrl(peerState) && !peerState.broken) return true;
+      const hit = (bySource[source.name] || []).some(
+        (row) => row?.matchId === fixture.matchId && row?.matchUrl
+      );
+      if (hit) return true;
+    }
+    return false;
+  }
+
+  async discoverSourceMatchUrls(source, due, options = {}) {
+    if (typeof source.discoverMatchesForFixtures === 'function') {
+      return source.discoverMatchesForFixtures(due, options);
+    }
+    return source.discoverMatches();
+  }
+
+  async recordDiscoverSuccess(source, known, due, found, bySource, sourceSummaries, emit) {
+    const { merged, newlyFound } = this.mergeDiscoveredMatchUrls(known, found);
+    bySource[source.name] = merged;
+    const result = newlyFound > 0 ? 'SUCCESS' : 'NOT_FOUND';
+    this.lastDiscoverMeta[source.name] = {
+      failed: false,
+      transient: false,
+      matched: merged.length,
+      newlyFound,
+      result,
+    };
+    sourceSummaries.push({
+      source: source.name,
+      result,
+      known: known.length,
+      due: due.length,
+      newlyFound,
+    });
+    this.scraperMonitor?.recordSourceResult(source.name, {
+      ok: true,
+      url: source.baseUrl || source.config?.domains?.[0],
+    });
+    await emit(source.name, merged);
+  }
+
+  async recordDiscoverFailure(source, known, err, bySource, sourceSummaries, emit) {
+    const errorClass = classifySourceError(err);
+    const transient = isTransientDiscoverError(err);
+    logEvent(events.SCRAPER_ERROR, 'Discover-all source failed — continuing', {
+      source: source.name,
+      error: err.message,
+      errorClass,
+      transient,
+    });
+    this.lastDiscoverMeta[source.name] = {
+      failed: true,
+      transient,
+      error: err.message,
+      errorClass,
+      result: errorClass,
+    };
+    bySource[source.name] = known;
+    sourceSummaries.push({
+      source: source.name,
+      result: errorClass,
+      known: known.length,
+      error: err.message,
+    });
+    if (this.scraperMonitor) {
+      await this.scraperMonitor
+        .notifySourceFailed(source.name, err, {
+          url: source.baseUrl || source.config?.domains?.[0],
+        })
+        .catch(() => {});
+    }
+    await emit(source.name, known);
+  }
+
   /**
    * Discover match pages once per source.
-   * Skips Today-page scrape when no fixture is in a Match URL slot
-   * (−60 / −45 / −30) or when that source already has a saved Match URL.
+   * Axios runs on every due website first. If one website is blocked, the other
+   * website is searched next. Chrome is used only when that other website also
+   * failed to supply a Match URL.
    */
   async discoverAll(fixtures = [], { onSourceComplete } = {}) {
     const bySource = {};
     const nowSec = nowUtcUnixSeconds();
     this.lastDiscoverMeta = {};
     const sourceSummaries = [];
+    const blocked = [];
     const emit = async (sourceName, matches) => {
       if (typeof onSourceComplete !== 'function') return;
       try {
@@ -1065,140 +1248,123 @@ class StreamEngine {
     };
 
     for (const source of this.sources) {
-      try {
-        const known = [];
-        const due = [];
-        for (const f of fixtures || []) {
-          const st = getSourceMatchUrlState(f, source.name);
-          if (sourceHasSavedMatchUrl(st)) {
-            known.push({
-              matchId: f.matchId,
-              matchUrl: st.matchUrl,
-              matchUrlStatus: st.status,
-              confidence: st.confidence,
-              source: source.name,
-              originalNames: f.originalNames,
-            });
-            continue;
-          }
-          if (needsMatchUrlDiscovery(f, source.name, nowSec)) {
-            due.push(f);
-          }
-        }
+      const known = this.knownMatchUrlRows(fixtures, source.name);
+      const due = this.dueMatchUrlFixtures(fixtures, source.name, nowSec, bySource);
 
-        if (!due.length) {
-          logger.info('Skipping Today-page scrape — no Match URL search due', {
-            source: source.name,
-            known: known.length,
-          });
-          bySource[source.name] = known;
-          this.lastDiscoverMeta[source.name] = {
-            failed: false,
-            transient: false,
-            result: 'SKIPPED',
-            known: known.length,
-          };
-          sourceSummaries.push({
-            source: source.name,
-            result: 'SKIPPED',
-            known: known.length,
-            due: 0,
-          });
-          await emit(source.name, known);
-          continue;
-        }
-
-        logger.info('Discovering Match URLs (Today page)', {
+      if (!due.length) {
+        logger.info('Skipping Today-page scrape — no Match URL search due', {
           source: source.name,
-          due: due.length,
           known: known.length,
         });
-
-        let found = [];
-        if (typeof source.discoverMatchesForFixtures === 'function') {
-          found = await source.discoverMatchesForFixtures(due);
-        } else {
-          found = await source.discoverMatches();
-        }
-
-        const merged = [...known];
-        const seen = new Set(known.map((k) => k.matchId));
-        let newlyFound = 0;
-        for (const m of found || []) {
-          if (m?.matchId && m.matchUrl && !seen.has(m.matchId)) {
-            merged.push(m);
-            seen.add(m.matchId);
-            newlyFound += 1;
-          }
-        }
-        bySource[source.name] = merged;
-        const result = newlyFound > 0 ? 'SUCCESS' : 'NOT_FOUND';
+        bySource[source.name] = known;
         this.lastDiscoverMeta[source.name] = {
           failed: false,
           transient: false,
-          matched: merged.length,
-          newlyFound,
-          result,
-        };
-        sourceSummaries.push({
-          source: source.name,
-          result,
+          result: 'SKIPPED',
           known: known.length,
-          due: due.length,
-          newlyFound,
-        });
-        this.scraperMonitor?.recordSourceResult(source.name, {
-          ok: true,
-          url: source.baseUrl || source.config?.domains?.[0],
-        });
-        await emit(source.name, merged);
-      } catch (err) {
-        const errorClass = classifySourceError(err);
-        const transient = isTransientDiscoverError(err);
-        logEvent(events.SCRAPER_ERROR, 'Discover-all source failed — continuing', {
-          source: source.name,
-          error: err.message,
-          errorClass,
-          transient,
-        });
-        // Keep already-saved Match URLs for this source; do not wipe known.
-        const knownOnError = [];
-        for (const f of fixtures || []) {
-          const st = getSourceMatchUrlState(f, source.name);
-          if (sourceHasSavedMatchUrl(st)) {
-            knownOnError.push({
-              matchId: f.matchId,
-              matchUrl: st.matchUrl,
-              matchUrlStatus: st.status,
-              confidence: st.confidence,
-              source: source.name,
-              originalNames: f.originalNames,
-            });
-          }
-        }
-        this.lastDiscoverMeta[source.name] = {
-          failed: true,
-          transient,
-          error: err.message,
-          errorClass,
-          result: errorClass,
         };
-        bySource[source.name] = knownOnError;
         sourceSummaries.push({
           source: source.name,
-          result: errorClass,
-          known: knownOnError.length,
-          error: err.message,
+          result: 'SKIPPED',
+          known: known.length,
+          due: 0,
         });
-        if (this.scraperMonitor) {
-          await this.scraperMonitor
-            .notifySourceFailed(source.name, err, {
-              url: source.baseUrl || source.config?.domains?.[0],
-            })
-            .catch(() => {});
-        }
-        await emit(source.name, knownOnError);
+        await emit(source.name, known);
+        continue;
       }
+
+      logger.info('Discovering Match URLs (Today page)', {
+        source: source.name,
+        due: due.length,
+        known: known.length,
+        method: 'axios',
+      });
+
+      try {
+        const found = await this.discoverSourceMatchUrls(source, due, { allowPuppeteer: false });
+        await this.recordDiscoverSuccess(
+          source,
+          known,
+          due,
+          found,
+          bySource,
+          sourceSummaries,
+          emit
+        );
+      } catch (err) {
+        blocked.push({ source, known, due, err });
+        bySource[source.name] = known;
+      }
+    }
+
+    for (const item of blocked) {
+      const remaining = item.due.filter(
+        (fixture) => !this.fixtureHasPeerMatchUrl(fixture, item.source.name, bySource)
+      );
+      const canUseChrome =
+        remaining.length > 0 &&
+        !shouldSkipPuppeteerListFallback(item.err) &&
+        Boolean(item.source.browser || item.source.multiMatch?.browser);
+
+      if (canUseChrome) {
+        logger.warn('Match URL list blocked — trying Chrome after the other website', {
+          source: item.source.name,
+          due: remaining.length,
+          error: item.err.message,
+        });
+        try {
+          const found = await this.discoverSourceMatchUrls(item.source, remaining, {
+            allowPuppeteer: true,
+            puppeteerOnly: true,
+          });
+          await this.recordDiscoverSuccess(
+            item.source,
+            item.known,
+            remaining,
+            found,
+            bySource,
+            sourceSummaries,
+            emit
+          );
+          continue;
+        } catch (chromeErr) {
+          await this.recordDiscoverFailure(
+            item.source,
+            item.known,
+            chromeErr,
+            bySource,
+            sourceSummaries,
+            emit
+          );
+          continue;
+        }
+      }
+
+      if (remaining.length === 0) {
+        logger.info('Blocked Match URL site skipped Chrome — other website already has the page', {
+          source: item.source.name,
+          due: item.due.length,
+        });
+        await this.recordDiscoverSuccess(
+          item.source,
+          item.known,
+          item.due,
+          [],
+          bySource,
+          sourceSummaries,
+          emit
+        );
+        continue;
+      }
+
+      await this.recordDiscoverFailure(
+        item.source,
+        item.known,
+        item.err,
+        bySource,
+        sourceSummaries,
+        emit
+      );
     }
 
     this.lastDiscoveryAt = new Date().toISOString();

@@ -16,7 +16,7 @@ const ACTIONS = {
   server_start: async (tg) => tg.serverStarted(),
   server_crash: async (tg) => tg.serverCrash(new Error('Simulated crash for Telegram test')),
   scraper_failed: async (tg) =>
-    tg.scraperFailed('xoilac', new Error('Simulated scraper failure')),
+    tg.scraperFailed('cakhia', new Error('Simulated scraper failure')),
   github_failed: async (tg) =>
     tg.githubUploadFailed(
       `${process.env.GITHUB_OWNER || 'owner'}/${process.env.GITHUB_REPO || 'repo'}`,
@@ -37,7 +37,7 @@ const ACTIONS = {
     tg.websiteTimeout({ website: 'https://example-stream.test', timeoutSec: 30 }),
   all_sources_failed: async (tg) =>
     tg.allSourcesFailed({
-      sources: ['luongson', 'xoilac', 'socolive'],
+      sources: ['cakhia', 'socolive'],
       error: 'Simulated all-sources failure',
     }),
   domain_changed: async (tg) =>
@@ -92,7 +92,7 @@ async function main() {
       // Broader clear for mapped keys
       delete tg.state.alerts.server_start;
       delete tg.state.alerts.server_crash;
-      delete tg.state.alerts['scraper_failed:xoilac'];
+      delete tg.state.alerts['scraper_failed:cakhia'];
       delete tg.state.alerts.github_upload_failed;
       delete tg.state.alerts.pm2_restart;
       delete tg.state.alerts.high_memory;

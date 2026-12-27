@@ -69,7 +69,7 @@ function myanmarPost() {
           message: {
             content: JSON.stringify({
               myanmarTitle: 'ရော်နယ်ဒို ဂိုး ၉၉၂',
-              myanmarSummary: 'အယ်လ် နာဆာ အနိုင်ရသည်။',
+              myanmarSummary: 'ရော်နယ်ဒိုက အယ်လ် နာဆာကို ၃-၁ ဖြင့် အနိုင်ရအောင် ဂိုး ၉၉၂ သွင်းခဲ့သည်။',
             }),
           },
         },

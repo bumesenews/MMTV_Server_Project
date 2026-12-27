@@ -5,6 +5,24 @@ const { execSync } = require('child_process');
 const puppeteer = require('puppeteer-core');
 const { logger } = require('../utils/logger');
 
+const CHROME_PAGE_LIST_TIMEOUT_MS = 3000;
+const CHROME_PAGE_CLOSE_TIMEOUT_MS = 3000;
+const CHROME_BROWSER_CLOSE_TIMEOUT_MS = 4000;
+
+function withChromeTimeout(promise, ms, label) {
+  let timer = null;
+  const work = Promise.resolve(promise);
+  work.catch(() => {});
+  return Promise.race([
+    work,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(label)), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 const DEFAULT_UA =
   process.env.USER_AGENT ||
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -995,7 +1013,7 @@ class PuppeteerManager {
     }
     try {
       if (!page.isClosed()) {
-        await page.close(); // close event releases the slot
+        await withChromeTimeout(page.close(), CHROME_PAGE_CLOSE_TIMEOUT_MS, 'CHROME_PAGE_CLOSE_TIMEOUT'); // close event releases the slot
       }
       if (page.__slotHeld) {
         page.__slotHeld = false;
@@ -1051,11 +1069,30 @@ class PuppeteerManager {
       if (!owner || !this._holds.size || this.canCloseBrowser(owner)) this.drainPageWaitQueue();
       return;
     }
-    const pages = await this.browser.pages().catch(() => null);
-    if (!pages) {
+    let pages = null;
+    let listTimedOut = false;
+    try {
+      pages = await withChromeTimeout(
+        this.browser.pages(),
+        CHROME_PAGE_LIST_TIMEOUT_MS,
+        'CHROME_PAGE_LIST_TIMEOUT'
+      );
+    } catch (err) {
+      pages = null;
+      listTimedOut = String(err?.message || '') === 'CHROME_PAGE_LIST_TIMEOUT';
       logger.warn('Chrome page list failed — keeping openPages count', {
         openPages: this.openPages,
+        error: err.message,
       });
+    }
+    if (!pages) {
+      if (listTimedOut && this.canRetireBrowser()) {
+        logger.warn('Chrome page list timed out — retiring browser', {
+          openPages: this.openPages,
+          owner: owner || null,
+        });
+        await this.close({ force: true, retire: true });
+      }
       return;
     }
     for (const page of pages || []) {
@@ -1064,7 +1101,11 @@ class PuppeteerManager {
       // close them while another owner, including MainLive, still holds Chrome.
       if (owner && !page?.__taskOwner && (!this._holds.has(owner) || this._holds.size > 1)) continue;
       try {
-        await this.safeClosePage(page);
+        await withChromeTimeout(
+          this.safeClosePage(page),
+          CHROME_PAGE_CLOSE_TIMEOUT_MS,
+          'CHROME_PAGE_CLOSE_TIMEOUT'
+        );
       } catch (err) {
         logger.debug('Page close failed during extraction stop', { error: err.message });
       }
@@ -1147,17 +1188,30 @@ class PuppeteerManager {
       if (browser) {
         try {
           // Close leftover pages first to free renderer RAM faster
-          const pages = await browser.pages().catch(() => []);
+          const pages = await withChromeTimeout(
+            browser.pages(),
+            CHROME_PAGE_LIST_TIMEOUT_MS,
+            'CHROME_PAGE_LIST_TIMEOUT'
+          ).catch(() => []);
           await Promise.all(
-            (pages || []).map((p) => p.close().catch(() => {}))
+            (pages || []).map((p) =>
+              withChromeTimeout(p.close(), CHROME_PAGE_CLOSE_TIMEOUT_MS, 'CHROME_PAGE_CLOSE_TIMEOUT').catch(
+                () => {}
+              )
+            )
           );
         } catch {
           // ignore
         }
         try {
-          await browser.close();
+          await withChromeTimeout(
+            browser.close(),
+            CHROME_BROWSER_CLOSE_TIMEOUT_MS,
+            'CHROME_BROWSER_CLOSE_TIMEOUT'
+          );
         } catch (err) {
           logger.warn('Browser close failed', { error: err.message });
+          if (pid) this.forceKillPid(pid);
         }
       }
 

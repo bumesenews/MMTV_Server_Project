@@ -55,7 +55,7 @@ function assert(name, cond, detail) {
 console.log('\n=== Phase 4: error classification ===');
 assert(
   'ENOTFOUND → DNS_ERROR',
-  classifySourceError({ code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND mitomzd.cc' }) ===
+  classifySourceError({ code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND socoliveza.tv' }) ===
     'DNS_ERROR'
 );
 assert(
@@ -122,29 +122,11 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
   const engine = new StreamEngine({
     sources: [
       {
-        name: 'mitomtm',
-        config: { enabled: true, priority: 1 },
-        async discoverMatchesForFixtures() {
-          const err = new Error('getaddrinfo ENOTFOUND mitomzd.cc');
-          err.code = 'ENOTFOUND';
-          throw err;
-        },
-      },
-      {
         name: 'socolive',
         config: { enabled: true, priority: 2 },
         async discoverMatchesForFixtures() {
           const err = new Error('getaddrinfo ENOTFOUND socoliveza.tv');
           err.code = 'ENOTFOUND';
-          throw err;
-        },
-      },
-      {
-        name: 'xoilac',
-        config: { enabled: true, priority: 3 },
-        async discoverMatchesForFixtures() {
-          const err = new Error('timeout of 15000ms exceeded');
-          err.code = 'ETIMEDOUT';
           throw err;
         },
       },
@@ -159,18 +141,10 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
   });
 
   const bySource = await engine.discoverAll([fixture, fixtureDue]);
-  assert('mitom DNS does not crash discoverAll', bySource.mitomtm != null);
-  assert(
-    'mitom classified DNS_ERROR',
-    engine.lastDiscoverMeta.mitomtm?.errorClass === 'DNS_ERROR'
-  );
+  assert('socolive DNS does not crash discoverAll', bySource.socolive != null);
   assert(
     'socolive classified DNS_ERROR',
     engine.lastDiscoverMeta.socolive?.errorClass === 'DNS_ERROR'
-  );
-  assert(
-    'xoilac classified TIMEOUT',
-    engine.lastDiscoverMeta.xoilac?.errorClass === 'TIMEOUT'
   );
   assert(
     'cakhia completed as NOT_FOUND (not SUCCESS)',
@@ -182,7 +156,7 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
   );
   assert(
     'DNS failure is transient (later slots not burned)',
-    engine.lastDiscoverMeta.mitomtm?.transient === true
+    engine.lastDiscoverMeta.socolive?.transient === true
   );
 
   const persisted = [];
@@ -203,10 +177,10 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
         },
       },
       {
-        name: 'mitomtm',
+        name: 'socolive',
         config: { enabled: true, priority: 1 },
         async discoverMatchesForFixtures() {
-          const err = new Error('getaddrinfo ENOTFOUND mitomzd.cc');
+          const err = new Error('getaddrinfo ENOTFOUND socoliveza.tv');
           err.code = 'ENOTFOUND';
           throw err;
         },
@@ -227,17 +201,171 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
     persisted.includes('https://cakhia.example/found')
   );
 
+  console.log('\n=== Phase 4: blocked Match URL tries the other website before Chrome ===');
+  {
+    const dueKick = DateTime.fromSeconds(kick, { zone: 'Asia/Yangon' }).toISO();
+    const dueMatch = {
+      matchId: 'blocked-1',
+      homeTeam: 'Home',
+      awayTeam: 'Away',
+      kickoff: dueKick,
+      matchUrlSearch: { sources: {}, slotsDone: {} },
+      sourcePages: {},
+      streams: [],
+    };
+
+    const chromeCalls = [];
+    const peerFound = new StreamEngine({
+      sources: [
+        {
+          name: 'cakhia',
+          config: { enabled: true, priority: 10 },
+          browser: {},
+          async discoverMatchesForFixtures(_due, options = {}) {
+            if (options.puppeteerOnly) {
+              chromeCalls.push('cakhia');
+              return [];
+            }
+            throw new Error('antibot_or_empty_html');
+          },
+        },
+        {
+          name: 'socolive',
+          config: { enabled: true, priority: 5 },
+          browser: {},
+          async discoverMatchesForFixtures(_due, options = {}) {
+            if (options.puppeteerOnly) {
+              chromeCalls.push('socolive');
+              return [];
+            }
+            return [
+              {
+                matchId: 'blocked-1',
+                matchUrl: 'https://socolive.example/found',
+                matchUrlStatus: MATCH_URL_STATUS.CONFIRMED,
+                confidence: 100,
+              },
+            ];
+          },
+        },
+      ],
+    });
+    const peerBySource = await peerFound.discoverAll([dueMatch]);
+    assert(
+      'blocked Cakhia does not open Chrome when Socolive Axios finds the page',
+      chromeCalls.length === 0
+    );
+    assert(
+      'Socolive Match URL is kept from the other website',
+      (peerBySource.socolive || []).some((m) => m.matchUrl === 'https://socolive.example/found')
+    );
+
+    const chromeAfterPeerMiss = [];
+    const peerMiss = new StreamEngine({
+      sources: [
+        {
+          name: 'cakhia',
+          config: { enabled: true, priority: 10 },
+          browser: {},
+          async discoverMatchesForFixtures(_due, options = {}) {
+            if (options.puppeteerOnly) {
+              chromeAfterPeerMiss.push('cakhia');
+              return [
+                {
+                  matchId: 'blocked-1',
+                  matchUrl: 'https://cakhia.example/chrome',
+                  matchUrlStatus: MATCH_URL_STATUS.CONFIRMED,
+                  confidence: 100,
+                },
+              ];
+            }
+            throw new Error('antibot_or_empty_html');
+          },
+        },
+        {
+          name: 'socolive',
+          config: { enabled: true, priority: 5 },
+          browser: {},
+          async discoverMatchesForFixtures(_due, options = {}) {
+            if (options.puppeteerOnly) chromeAfterPeerMiss.push('socolive');
+            return [];
+          },
+        },
+      ],
+    });
+    const missBySource = await peerMiss.discoverAll([dueMatch]);
+    assert(
+      'Chrome runs only after the other website also misses',
+      chromeAfterPeerMiss.join(',') === 'cakhia'
+    );
+    assert(
+      'Chrome fallback can still save the blocked site Match URL',
+      (missBySource.cakhia || []).some((m) => m.matchUrl === 'https://cakhia.example/chrome')
+    );
+  }
+
+  console.log('\n=== Phase 4: saved automatic Match URL skips the other website ===');
+  {
+    const dueKick = DateTime.fromSeconds(kick, { zone: 'Asia/Yangon' }).toISO();
+    const dueMatch = {
+      matchId: 'auto-lock-1',
+      homeTeam: 'Home',
+      awayTeam: 'Away',
+      kickoff: dueKick,
+      matchUrlSearch: { sources: {}, slotsDone: {} },
+      sourcePages: {},
+      streams: [],
+    };
+    const searched = [];
+    const engine = new StreamEngine({
+      sources: [
+        {
+          name: 'cakhia',
+          config: { enabled: true, priority: 10 },
+          async discoverMatchesForFixtures() {
+            searched.push('cakhia');
+            return [
+              {
+                matchId: 'auto-lock-1',
+                matchUrl: 'https://cakhia.example/found',
+                matchUrlStatus: MATCH_URL_STATUS.CONFIRMED,
+                confidence: 100,
+              },
+            ];
+          },
+        },
+        {
+          name: 'socolive',
+          config: { enabled: true, priority: 5 },
+          async discoverMatchesForFixtures() {
+            searched.push('socolive');
+            return [];
+          },
+        },
+      ],
+    });
+    const bySource = await engine.discoverAll([dueMatch]);
+    assert(
+      'Socolive is not searched after Cakhia saves an automatic Match URL',
+      searched.join(',') === 'cakhia'
+    );
+    assert(
+      'Cakhia automatic Match URL is kept',
+      (bySource.cakhia || []).some((m) => m.matchUrl === 'https://cakhia.example/found')
+    );
+  }
+
   console.log('\n=== Phase 4: extraction queue isolation + duplicates ===');
   const q = new JobQueue({ concurrency: 2 });
   const seen = [];
   const jobs = [
     { key: 'm1:cakhia:stream:t30', matchId: 'm1', source: 'cakhia' },
     { key: 'm1:cakhia:stream:t30', matchId: 'm1', source: 'cakhia' },
-    { key: 'm1:xoilac:stream:t30', matchId: 'm1', source: 'xoilac' },
+    { key: 'm1:socolive:stream:t30', matchId: 'm1', source: 'socolive' },
     { key: 'm2:cakhia:stream:t30', matchId: 'm2', source: 'cakhia' },
   ];
   const results = await q.run(jobs, async (job) => {
-    if (job.source === 'xoilac') throw new Error('EXTRACT_FAIL');
+    if (job.source === 'socolive') throw new Error('EXTRACT_FAIL');
     seen.push(job.key);
     return { ok: true };
   });
@@ -310,14 +438,14 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
     };
     m = applySourceDiscoveryResult(
       m,
-      'xoilac',
+      'socolive',
       null,
       resolveMatchUrlSearchSlot(k, k - 60 * 60),
       new Date().toISOString()
     );
     assert(
       '−60 miss still eligible −45',
-      needsMatchUrlDiscovery(m, 'xoilac', k - 45 * 60) === true
+      needsMatchUrlDiscovery(m, 'socolive', k - 45 * 60) === true
     );
   }
 

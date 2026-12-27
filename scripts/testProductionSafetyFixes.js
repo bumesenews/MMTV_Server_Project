@@ -843,6 +843,23 @@ async function main() {
     manager.releaseHold('playback');
     const closedAfterRelease = await manager.close({ owner: 'playback' });
     assert('browser closes after the final owner releases it', closedAfterRelease === true && browserClosed === 1);
+
+    const hungList = new PuppeteerManager({ executablePath: '' });
+    hungList.holdBrowser('matches');
+    let hungClosed = 0;
+    hungList.browser = {
+      isConnected: () => true,
+      pages: () => new Promise(() => {}),
+      close: async () => {
+        hungClosed += 1;
+      },
+    };
+    const hungStarted = Date.now();
+    await hungList.closeOpenPages({ owner: 'matches' });
+    assert(
+      'hung Chrome page list is retired instead of blocking cleanup',
+      hungClosed === 1 && Date.now() - hungStarted < 8000
+    );
   }
 
   console.log('\n=== Puppeteer timeout and queue recovery ===');

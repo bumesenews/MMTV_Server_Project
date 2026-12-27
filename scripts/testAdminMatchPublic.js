@@ -7,7 +7,14 @@ logger.silent = true;
 for (const transport of logger.transports || []) transport.silent = true;
 
 const { applyAdminEntryToFixture, upsertAdminEntry, emptyAdminMatchDoc } = require('../src/utils/adminMatch');
-const { needsMatchUrlDiscovery, applyAdminMatchUrl, applySourceDiscoveryResult, MATCH_URL_STATUS } = require('../src/utils/matchUrlDiscovery');
+const {
+  needsMatchUrlDiscovery,
+  applyAdminMatchUrl,
+  applySourceDiscoveryResult,
+  markManualMatchUrlBroken,
+  manualMatchUrlStoppedWorking,
+  MATCH_URL_STATUS,
+} = require('../src/utils/matchUrlDiscovery');
 const { toUtcUnixSeconds } = require('../src/utils/time');
 const { generateFlutterJson, toPublicMatch, toPublicMatchesPayload, flutterStreamName, publicStreamLabel } = require('../src/services/jsonGenerator');
 const { formatMatchesDelivery } = require('../src/services/deliveryFormats');
@@ -112,11 +119,11 @@ console.log('\n=== TEST 4 Match URL + Stream URL ===');
 {
   const next = applyAdminEntryToFixture(fixture, {
     matchId: fixture.matchId,
-    source: 'xoilac',
-    matchUrl: 'https://xoilac.example/page',
+    source: 'socolive',
+    matchUrl: 'https://socolive.example/page',
     streamUrl: 'https://cdn.example/both.m3u8',
   });
-  check('both applied', next.matchUrl.includes('xoilac') && next.streamUrl.includes('both.m3u8'));
+  check('both applied', next.matchUrl.includes('socolive') && next.streamUrl.includes('both.m3u8'));
   check('skip extract when stream given', next.adminSkipExtract === true);
 }
 
@@ -127,9 +134,14 @@ console.log('\n=== TEST 5 Manual Match URL not overwritten ===');
     source: 'cakhia',
     matchUrl: 'https://cakhia.example/keep-me',
   });
+  const huntNow = toUtcUnixSeconds(fixture.kickoff) - 35 * 60;
   check(
     'discovery skipped when manual',
-    needsMatchUrlDiscovery(stamped, 'cakhia', Math.floor(Date.now() / 1000)) === false
+    needsMatchUrlDiscovery(stamped, 'cakhia', huntNow) === false
+  );
+  check(
+    'other website is not searched when a manual URL is saved',
+    needsMatchUrlDiscovery(stamped, 'socolive', huntNow) === false
   );
   const overwritten = applySourceDiscoveryResult(
     stamped,
@@ -144,13 +156,13 @@ console.log('\n=== TEST 5 Manual Match URL not overwritten ===');
   );
 }
 
-console.log('\n=== TEST 5b Admin URL sends the other sites to search ===');
+console.log('\n=== TEST 5b Admin URL does not search the other websites ===');
 {
   const kickSec = toUtcUnixSeconds(fixture.kickoff);
   const now = kickSec - 35 * 60;
   const missed = applySourceDiscoveryResult(
     { ...fixture },
-    'xoilac',
+    'socolive',
     null,
     { id: 't40', attempt: 3 },
     new Date((kickSec - 40 * 60) * 1000).toISOString()
@@ -165,26 +177,81 @@ console.log('\n=== TEST 5b Admin URL sends the other sites to search ===');
     'admin site is not searched again',
     needsMatchUrlDiscovery(stamped, 'cakhia', now) === false
   );
-  for (const name of ['xoilac', 'phut', 'socolive']) {
-    check(
-      `${name} searches after an admin Match URL`,
-      needsMatchUrlDiscovery(stamped, name, now) === true
-    );
-  }
-  const after = applySourceDiscoveryResult(
+  check(
+    'socolive is not searched after an admin Match URL',
+    needsMatchUrlDiscovery(stamped, 'socolive', now) === false
+  );
+  check(
+    'cakhia stays skipped after the admin Match URL',
+    needsMatchUrlDiscovery(stamped, 'cakhia', now + 60) === false
+  );
+}
+
+console.log('\n=== TEST 5c Broken admin URL resumes automatic Match URL search ===');
+{
+  const kickSec = toUtcUnixSeconds(fixture.kickoff);
+  const stamped = applyAdminMatchUrl(
+    { ...fixture },
+    'cakhia',
+    'https://cakhia.example/manual-page',
+    new Date((kickSec - 36 * 60) * 1000).toISOString()
+  );
+  check(
+    'page 404 means the manual URL stopped working',
+    manualMatchUrlStoppedWorking({ playableCount: 0, error: 'HTTP_404', minutesUntilKickoff: 20 }) === true
+  );
+  check(
+    'empty stream before kickoff does not unlock search yet',
+    manualMatchUrlStoppedWorking({ playableCount: 0, error: 'NOT_FOUND', minutesUntilKickoff: 20 }) === false
+  );
+  check(
+    'missing stream after kickoff unlocks search',
+    manualMatchUrlStoppedWorking({ playableCount: 0, error: 'NOT_FOUND', minutesUntilKickoff: -5 }) === true
+  );
+  const broken = markManualMatchUrlBroken(
     stamped,
-    'xoilac',
-    null,
-    { id: 't30', attempt: 4 },
-    new Date(now * 1000).toISOString()
+    'cakhia',
+    new Date((kickSec - 20 * 60) * 1000).toISOString()
+  );
+  const recoverNow = kickSec - 20 * 60;
+  check(
+    'broken admin site is searched again',
+    needsMatchUrlDiscovery(broken, 'cakhia', recoverNow) === true
   );
   check(
-    'xoilac is not forced again after that search',
-    needsMatchUrlDiscovery(after, 'xoilac', now + 60) === false
+    'other website is searched after the admin URL stops working',
+    needsMatchUrlDiscovery(broken, 'socolive', recoverNow) === true
+  );
+  const kept = applyAdminMatchUrl(
+    broken,
+    'cakhia',
+    'https://cakhia.example/manual-page',
+    new Date((kickSec - 36 * 60) * 1000).toISOString()
   );
   check(
-    'phut is still due',
-    needsMatchUrlDiscovery(after, 'phut', now + 60) === true
+    'reapplying the same admin URL keeps the broken flag',
+    kept.matchUrlSearch.sources.cakhia.broken === true
+  );
+  const replaced = applySourceDiscoveryResult(
+    broken,
+    'socolive',
+    {
+      matchUrl: 'https://socolive.example/found',
+      accepted: true,
+      status: MATCH_URL_STATUS.CONFIRMED,
+      confidence: 100,
+    },
+    { id: 't30', attempt: 1 },
+    new Date(recoverNow * 1000).toISOString()
+  );
+  check(
+    'automatic search can save a replacement Match URL',
+    replaced.matchUrlSearch.sources.socolive.matchUrl === 'https://socolive.example/found'
+  );
+  check(
+    'replacement URL locks search again',
+    needsMatchUrlDiscovery(replaced, 'cakhia', recoverNow) === false &&
+      needsMatchUrlDiscovery(replaced, 'socolive', recoverNow) === false
   );
 }
 
@@ -398,11 +465,11 @@ console.log('\n=== TEST 10 public stream names use button/quality; quality key s
     }) === 'CAKHIA LOGAN'
   );
   check(
-    'xoilac row from polluted name keeps JOHAN',
+    'socolive row from polluted name keeps JOHAN',
     publicStreamLabel({
-      source: 'xoilac',
+      source: 'socolive',
       name: 'XOILAC SOCOLIVE CAKHIA XOILAC SOCOLIVE PHUT JOHAN',
-    }) === 'XOILAC JOHAN'
+    }) === 'SOCOLIVE JOHAN'
   );
   const namedPayload = generateFlutterJson([
     {
@@ -436,14 +503,12 @@ console.log('\n=== TEST 10 public stream names use button/quality; quality key s
       matchUrlSearch: {
         sources: {
           cakhia: { matchUrl: 'https://ck.example/p', status: 'MATCH_URL_CONFIRMED' },
-          xoilac: { matchUrl: 'https://xl.example/p', status: 'MATCH_URL_CONFIRMED' },
           socolive: { matchUrl: 'https://soco.example/p', status: 'MATCH_URL_CONFIRMED' },
         },
       },
       streamSearch: {
         sources: {
           cakhia: { status: 'AVAILABLE' },
-          xoilac: { status: 'AVAILABLE' },
           socolive: { status: 'AVAILABLE' },
         },
       },
@@ -460,10 +525,9 @@ console.log('\n=== TEST 10 public stream names use button/quality; quality key s
       streams: [
         autoStream({ source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8', active: true }),
         autoStream({ source: 'cakhia', name: 'ROY HD', url: 'https://cdn.example/b.m3u8', active: true }),
-        autoStream({ source: 'xoilac', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', active: true }),
-        autoStream({ source: 'phut', name: 'ROY', url: 'https://cdn.example/a.m3u8', active: true }),
-        autoStream({ source: 'phut', name: 'JOHAN', url: 'https://cdn.example/d.m3u8', active: true }),
         autoStream({ source: 'socolive', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', active: true }),
+        autoStream({ source: 'socolive', name: 'ROY', url: 'https://cdn.example/a.m3u8', active: true }),
+        autoStream({ source: 'socolive', name: 'JOHAN HD', url: 'https://cdn.example/d.m3u8', active: true }),
       ],
     },
   ]);
@@ -471,7 +535,7 @@ console.log('\n=== TEST 10 public stream names use button/quality; quality key s
   check('unique names and one stream per website', pubMixed.streamCount === 2);
   check(
     'keeps first unique names only',
-    pubMixed.streams.map((s) => s.name).join(',') === 'CAKHIA ROY,XOILAC JOHAN'
+    pubMixed.streams.map((s) => s.name).join(',') === 'CAKHIA ROY,SOCOLIVE JOHAN'
   );
 }
 
@@ -488,7 +552,6 @@ console.log('\n=== TEST 11 public streams keep source and one row per source+URL
     streamUrl: sameUrl,
     streams: [
       autoStream({ source: 'cakhia', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://ck.example/' } }),
-      autoStream({ source: 'xoilac', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://xl.example/' } }),
       autoStream({ source: 'socolive', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://soco.example/' } }),
       autoStream({ source: 'cakhia', name: 'JOHAN', url: sameUrl, headers: { Referer: 'https://ck.example/dup/' } }),
       autoStream({ source: 'cakhia', name: 'HD TOM', url: otherUrl, headers: { Referer: 'https://ck.example/' } }),
@@ -503,7 +566,7 @@ console.log('\n=== TEST 11 public streams keep source and one row per source+URL
   );
   check(
     'duplicate JOHAN from other sites dropped',
-    !pubDup.streams.some((s) => s.source === 'xoilac')
+    pubDup.streams.every((s) => s.source === 'cakhia' || s.source === 'socolive' || s.source === 'manual')
   );
   check(
     'socolive JOHAN dropped as duplicate name',
@@ -532,7 +595,7 @@ console.log('\n=== TEST 11 public streams keep source and one row per source+URL
     streams: [
       autoStream({ name: 'HD', url: 'ENC:v1:roma', active: true }),
       autoStream({ source: 'cakhia', name: 'JOHAN', url: 'ENC:v1:roma', active: true }),
-      autoStream({ source: 'xoilac', name: 'JOHAN', url: 'ENC:v1:roma', active: true }),
+      autoStream({ source: 'socolive', name: 'JOHAN', url: 'ENC:v1:roma', active: true }),
     ],
   });
   const forest = toPublicMatch({
@@ -541,7 +604,7 @@ console.log('\n=== TEST 11 public streams keep source and one row per source+URL
     streams: [
       autoStream({ name: 'HD', url: 'ENC:v1:forest', active: true }),
       autoStream({ source: 'cakhia', name: 'ROY', url: 'ENC:v1:forest', active: true }),
-      autoStream({ source: 'xoilac', name: 'ROY', url: 'ENC:v1:forest', active: true }),
+      autoStream({ source: 'socolive', name: 'ROY', url: 'ENC:v1:forest', active: true }),
     ],
   });
   check('drops generic HD row', roma.streams.every((s) => s.name !== 'HD') && roma.streamCount === 1);
@@ -555,8 +618,6 @@ console.log('\n=== TEST 12 public stream aggregation (count, clone, manual, mult
   const { encryptStreamUrl } = require('../src/utils/streamUrlCrypto');
   const headersA = { Referer: 'https://xl365.domainkqt.cc/', Origin: 'https://xl365.domainkqt.cc', 'User-Agent': 'UA' };
   const headersCakhia = { Referer: 'https://ck.example/', Origin: 'https://ck.example', 'User-Agent': 'UA' };
-  const headersXoilac = { Referer: 'https://xl.example/', Origin: 'https://xl.example', 'User-Agent': 'UA' };
-  const headersPhut = { Referer: 'https://phut.example/', Origin: 'https://phut.example', 'User-Agent': 'UA' };
   const headersSoco = { Referer: 'https://soco.example/', Origin: 'https://soco.example', 'User-Agent': 'UA' };
 
   const seven = toPublicMatch({
@@ -568,16 +629,13 @@ console.log('\n=== TEST 12 public stream aggregation (count, clone, manual, mult
     streams: [
       { source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8', headers: headersCakhia },
       { source: 'cakhia', name: 'ROY HD', url: 'https://cdn.example/b.m3u8', headers: headersCakhia },
-      { source: 'xoilac', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', headers: headersXoilac },
-      { source: 'phut', name: 'ROY', url: 'https://cdn.example/a.m3u8', headers: headersPhut },
-      { source: 'phut', name: 'ROY HD', url: 'https://cdn.example/d.m3u8', headers: headersPhut },
-      { source: 'phut', name: 'ROY 1080P', url: 'https://cdn.example/e.m3u8', headers: headersPhut },
+      { source: 'socolive', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', headers: headersSoco },
       { source: 'socolive', name: 'JOHAN HD', url: 'https://cdn.example/f.m3u8', headers: headersSoco },
     ],
   });
-  check('Test 1: unique names, one per website, max 4', seven.streamCount === 4 && seven.streams.length === 4);
+  check('Test 1: unique names, one per website', seven.streamCount === 2 && seven.streams.length === 2);
   check(
-    'Test 9: streamCount equals streams.length (4)',
+    'Test 9: streamCount equals streams.length (2)',
     seven.streamCount === seven.streams.length
   );
 
@@ -600,7 +658,7 @@ console.log('\n=== TEST 12 public stream aggregation (count, clone, manual, mult
     matchId: 'agg_cross',
     streams: [
       { source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8', headers: headersCakhia },
-      { source: 'phut', name: 'ROY', url: 'https://cdn.example/a.m3u8', headers: headersPhut },
+      { source: 'socolive', name: 'ROY', url: 'https://cdn.example/a.m3u8', headers: headersSoco },
     ],
   });
   check('Test 4: duplicate server name across sources → 1', crossSource.streamCount === 1);
@@ -628,7 +686,7 @@ console.log('\n=== TEST 12 public stream aggregation (count, clone, manual, mult
     streams: [
       { source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8', headers: headersCakhia },
       { source: 'manual', name: 'ENG HD', url: 'https://cdn.example/manual.m3u8', headers: {}, manualId: 'm1' },
-      { source: 'xoilac', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', headers: headersXoilac },
+      { source: 'socolive', name: 'JOHAN', url: 'https://cdn.example/c.m3u8', headers: headersSoco },
     ],
   });
   check(
@@ -640,8 +698,6 @@ console.log('\n=== TEST 12 public stream aggregation (count, clone, manual, mult
 
   const clonePattern = [
     { source: 'cakhia', name: 'LOGAN', url: 'https://cdn.example/a.m3u8', headers: headersA },
-    { source: 'xoilac', name: 'LOGAN', url: 'https://cdn.example/a.m3u8', headers: headersA },
-    { source: 'phut', name: 'LOGAN', url: 'https://cdn.example/a.m3u8', headers: headersA },
     { source: 'socolive', name: 'LOGAN', url: 'https://cdn.example/a.m3u8', headers: headersA },
   ];
   const cleaned = toPublicMatch({ matchId: 'agg_clone', streams: clonePattern });
@@ -679,7 +735,7 @@ console.log('\n=== TEST 12 public stream aggregation (count, clone, manual, mult
         status: 'LIVE',
         streams: [
           { source: 'cakhia', name: 'ROY', url: 'https://cdn.example/a.m3u8', headers: headersCakhia },
-          { source: 'xoilac', name: 'JOHAN', url: 'https://cdn.example/b.m3u8', headers: headersXoilac },
+          { source: 'socolive', name: 'JOHAN', url: 'https://cdn.example/b.m3u8', headers: headersSoco },
         ],
       },
     ],

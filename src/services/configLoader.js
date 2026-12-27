@@ -3,6 +3,7 @@ const path = require('path');
 const axios = require('axios');
 const { logger } = require('../utils/logger');
 const { mergeAdminMatchDocs, emptyAdminMatchDoc, adminMatchFileName } = require('../utils/adminMatch');
+const { applyMatchStreamAllowlist } = require('../sources/matchStreamSites');
 
 /**
  * Loads remote scraper configuration from GitHub.
@@ -40,7 +41,9 @@ class ConfigLoader {
     // USE_LOCAL_CONFIG=true (default for EC2 deploys): prefer on-disk config so a
     // stale GitHub sources.json cannot re-enable removed scrapers / old domains.
     const preferLocal = String(this.env.USE_LOCAL_CONFIG || 'true').toLowerCase() !== 'false';
-    const sources = preferLocalSources(local.sources, remote?.sources, preferLocal);
+    const sources = applyMatchStreamAllowlist(
+      preferLocalSources(local.sources, remote?.sources, preferLocal)
+    );
     const merged = {
       // Prefer local leagues over remote so deployed config/leagues.json
       // (ASEAN, Friendlies, Summer Series, etc.) is not wiped by a stale GitHub copy.

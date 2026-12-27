@@ -51,14 +51,14 @@ class ArticleStore {
     return true;
   }
 
-  upsertMany(articles) {
+  upsertMany(articles, { now } = {}) {
     const byId = new Map(this.articles.map((article) => [article.id, article]));
     for (const article of Array.isArray(articles) ? articles : []) {
       if (!article?.id) continue;
       byId.set(article.id, { ...byId.get(article.id), ...article });
     }
     this.articles = [...byId.values()].sort(compareNewestFirst);
-    this.prune();
+    this.prune({ now });
     this.save();
     return this.articles;
   }

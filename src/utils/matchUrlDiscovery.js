@@ -9,6 +9,7 @@ const {
   STREAM_SEARCH_INTERVAL_MINUTES,
   MATCH_URL_SEARCH_INTERVAL_MINUTES,
   MATCH_URL_LEAD_MIN,
+  STREAM_SEARCH_STOP_AFTER_MIN,
 } = require('./time');
 const { MATCH_URL_STATUS } = require('./streamUrlHelper');
 
@@ -207,8 +208,11 @@ function discoveredMatchUrl(raw) {
  * pages just because matchUrlSearch.sources has empty stubs.
  */
 function sanitizeSourcePages(fixture) {
+  const { isRetiredStreamingSourceName } = require('../sources/matchStreamSites');
   const search = ensureMatchUrlSearch(fixture);
-  const prev = { ...(fixture.sourcePages || {}) };
+  const prev = Object.fromEntries(
+    Object.entries(fixture.sourcePages || {}).filter(([name]) => !isRetiredStreamingSourceName(name))
+  );
   const names = Object.keys(search.sources || {});
   if (!names.length) return prev;
 
@@ -271,6 +275,8 @@ function getSourceMatchUrlState(fixture, sourceName) {
     slotsDone: repairSlotsDone(raw.slotsDone, attempts, Boolean(url)),
     confidence: Number(raw.confidence) || 0,
     manual: Boolean(raw.manual),
+    broken: Boolean(raw.broken),
+    brokenAt: raw.brokenAt || null,
   };
 }
 
@@ -316,36 +322,84 @@ function lastAttemptAgeSec(lastAttemptAt, nowSec) {
   return nowSec - Math.floor(ms / 1000);
 }
 
-/**
- * True when this source should scrape the Today page for this FotMob fixture.
- */
-/**
- * Admin saved a page on one site. The other sites still need their own page,
- * even if an earlier slot already missed.
- */
-function peerAdminDiscoverDue(fixture, sourceName, state, nowSec) {
-  if (state?.manual || sourceHasSavedMatchUrl(state)) return false;
-  if (!inMatchUrlHuntWindow(fixture?.kickoff, nowSec)) return false;
-  const sources = fixture?.matchUrlSearch?.sources || {};
-  let manualAt = 0;
-  for (const [name, raw] of Object.entries(sources)) {
-    if (name === sourceName) continue;
-    if (!raw?.manual || !String(raw.matchUrl || '').trim()) continue;
-    const at = Date.parse(raw.lastAttemptAt || '') || 0;
-    if (at > manualAt) manualAt = at;
-  }
-  if (!manualAt) return false;
-  const last = Date.parse(state?.lastAttemptAt || '') || 0;
-  return last < manualAt;
+function sourceManualMatchUrlIsBroken(raw) {
+  return Boolean(raw?.manual && raw?.broken && String(raw.matchUrl || '').trim());
 }
 
+function fixtureHasBrokenManualMatchUrl(fixture) {
+  const sources = fixture?.matchUrlSearch?.sources || {};
+  return Object.values(sources).some((raw) => sourceManualMatchUrlIsBroken(raw));
+}
+
+function fixtureHasManualMatchUrl(fixture) {
+  const sources = fixture?.matchUrlSearch?.sources || {};
+  for (const raw of Object.values(sources)) {
+    if (raw?.manual && String(raw.matchUrl || '').trim() && !raw.broken) return true;
+  }
+  const adminUrl = String(fixture?.adminManual?.matchUrl || '').trim();
+  if (!adminUrl) return false;
+  const source = String(fixture?.adminManual?.source || '').trim().toLowerCase();
+  const st = source ? sources[source] : null;
+  return !st?.broken;
+}
+
+function fixtureHasAnySavedMatchUrl(fixture) {
+  if (fixtureHasManualMatchUrl(fixture)) return true;
+  const sources = fixture?.matchUrlSearch?.sources || {};
+  for (const raw of Object.values(sources)) {
+    if (raw?.broken) continue;
+    if (sourceHasSavedMatchUrl(raw)) return true;
+  }
+  if (fixtureHasBrokenManualMatchUrl(fixture)) return false;
+  if (
+    String(fixture?.matchUrl || '').trim() &&
+    isSavedMatchUrlStatus(fixture?.matchUrlStatus)
+  ) {
+    return true;
+  }
+  const pages = fixture?.sourcePages || {};
+  for (const url of Object.values(pages)) {
+    if (String(url || '').trim()) return true;
+  }
+  return false;
+}
+
+function inManualMatchUrlRecoveryWindow(kickoff, nowSec) {
+  const mins = minutesUntilKickoff(kickoff, nowSec);
+  if (mins == null) return false;
+  if (mins > MATCH_URL_LEAD_MIN) return false;
+  if (mins <= -STREAM_SEARCH_STOP_AFTER_MIN) return false;
+  return true;
+}
+
+function brokenManualMatchUrlState(fixture) {
+  const sources = fixture?.matchUrlSearch?.sources || {};
+  for (const raw of Object.values(sources)) {
+    if (sourceManualMatchUrlIsBroken(raw)) return raw;
+  }
+  return null;
+}
+
+/**
+ * True when this source should scrape the Today page for this FotMob fixture.
+ * The first saved Match URL, automatic or admin, locks discovery for every site.
+ * A broken admin Match URL unlocks automatic search again.
+ */
 function needsMatchUrlDiscovery(fixture, sourceName, nowSec) {
   const st = getSourceMatchUrlState(fixture, sourceName);
-  if (st.manual) return false;
-  if (sourceHasSavedMatchUrl(st)) return false;
-  if (peerAdminDiscoverDue(fixture, sourceName, st, nowSec)) return true;
+  if (st.manual && !st.broken) return false;
+  if (sourceHasSavedMatchUrl(st) && !st.broken) return false;
+  if (fixtureHasAnySavedMatchUrl(fixture)) return false;
 
   const cooldownSec = Math.max(1, MATCH_URL_SEARCH_INTERVAL_MINUTES) * 60;
+  if (fixtureHasBrokenManualMatchUrl(fixture)) {
+    if (!inManualMatchUrlRecoveryWindow(fixture?.kickoff, nowSec)) return false;
+    const broken = brokenManualMatchUrlState(fixture);
+    const brokenAt = Date.parse(broken?.brokenAt || '') || 0;
+    const last = Date.parse(st.lastAttemptAt || '') || 0;
+    if (!last || last < brokenAt) return true;
+    return lastAttemptAgeSec(st.lastAttemptAt, nowSec) >= cooldownSec;
+  }
   const liveSlot = resolveMatchUrlLiveSlot(fixture?.kickoff, nowSec);
   if (liveSlot) {
     if ((Number(st.liveAttempts) || 0) >= MATCH_URL_MAX_ATTEMPTS) return false;
@@ -381,7 +435,7 @@ function needsMatchUrlDiscovery(fixture, sourceName, nowSec) {
 function applySourceDiscoveryResult(fixture, sourceName, hit, slot, nowIso) {
   const search = ensureMatchUrlSearch(fixture);
   const prev = getSourceMatchUrlState(fixture, sourceName);
-  if (prev.manual && prev.matchUrl) {
+  if (prev.manual && prev.matchUrl && !prev.broken) {
     return skipDiscoveryKeepKnown(fixture, sourceName);
   }
   let attempts = prev.attempts;
@@ -423,6 +477,7 @@ function applySourceDiscoveryResult(fixture, sourceName, hit, slot, nowIso) {
     resultLabel = 'NOT_FOUND';
   }
 
+  const replacedBrokenManual = Boolean(prev.manual && prev.broken && hit?.matchUrl && hit.accepted !== false);
   search.sources[sourceName] = {
     matchUrl,
     status,
@@ -431,6 +486,9 @@ function applySourceDiscoveryResult(fixture, sourceName, hit, slot, nowIso) {
     lastAttemptAt: nowIso,
     slotsDone,
     confidence,
+    manual: replacedBrokenManual ? false : Boolean(prev.manual && matchUrl),
+    broken: replacedBrokenManual ? false : Boolean(prev.broken && matchUrl),
+    brokenAt: replacedBrokenManual ? null : prev.brokenAt || null,
   };
   if (slot?.id) search.slotsDone[slot.id] = true;
 
@@ -616,7 +674,7 @@ function aggregateMatchUrlFields(fixture) {
 
 /**
  * Admin-supplied Match URL for one site. That site is confirmed.
- * The other sites stay due for their own Match URL search.
+ * The saved URL locks Match URL search for every website.
  */
 function applyAdminMatchUrl(fixture, sourceName, matchUrl, nowIso) {
   const url = String(matchUrl || '').trim();
@@ -625,15 +683,22 @@ function applyAdminMatchUrl(fixture, sourceName, matchUrl, nowIso) {
 
   const search = ensureMatchUrlSearch(fixture);
   const prev = getSourceMatchUrlState(fixture, source);
+  const stampAt = nowIso || new Date().toISOString();
+  const sameUrl = Boolean(prev.manual && prev.matchUrl === url);
+  const stampMs = Date.parse(stampAt) || 0;
+  const brokenMs = Date.parse(prev.brokenAt || '') || 0;
+  const keepBroken = Boolean(sameUrl && prev.broken && !(stampMs && brokenMs && stampMs > brokenMs));
   search.sources[source] = {
     matchUrl: url,
     status: MATCH_URL_STATUS.CONFIRMED,
     attempts: prev.attempts,
     liveAttempts: prev.liveAttempts,
-    lastAttemptAt: nowIso || new Date().toISOString(),
+    lastAttemptAt: stampAt,
     slotsDone: prev.slotsDone,
     confidence: 100,
     manual: true,
+    broken: keepBroken,
+    brokenAt: keepBroken ? prev.brokenAt : null,
   };
 
   const sourcePages = { ...(fixture.sourcePages || {}), [source]: url };
@@ -647,6 +712,81 @@ function applyAdminMatchUrl(fixture, sourceName, matchUrl, nowIso) {
     matchUrlSearch: search,
     lastMatchUrlAttemptAt: nowIso || new Date().toISOString(),
   });
+}
+
+function markManualMatchUrlBroken(fixture, sourceName, nowIso) {
+  const source = String(sourceName || '').trim().toLowerCase();
+  if (!source) return fixture;
+  const search = ensureMatchUrlSearch(fixture);
+  const prev = getSourceMatchUrlState(fixture, source);
+  if (!prev.manual || !prev.matchUrl) return fixture;
+  search.sources[source] = {
+    ...(search.sources[source] || {}),
+    matchUrl: prev.matchUrl,
+    status: prev.status,
+    attempts: prev.attempts,
+    liveAttempts: prev.liveAttempts,
+    lastAttemptAt: prev.lastAttemptAt,
+    slotsDone: prev.slotsDone,
+    confidence: prev.confidence,
+    manual: true,
+    broken: true,
+    brokenAt: nowIso || new Date().toISOString(),
+  };
+  logger.info(
+    `[ MATCH URL MANUAL BROKEN ] Source: ${source} Match: ${fixture?.homeTeam || '?'} vs ${fixture?.awayTeam || '?'} Match URL: ${prev.matchUrl}`
+  );
+  return aggregateMatchUrlFields({
+    ...fixture,
+    matchUrlSearch: search,
+  });
+}
+
+function clearManualMatchUrlBroken(fixture, sourceName) {
+  const source = String(sourceName || '').trim().toLowerCase();
+  if (!source) return fixture;
+  const search = ensureMatchUrlSearch(fixture);
+  const prev = getSourceMatchUrlState(fixture, source);
+  if (!prev.manual || !prev.broken) return fixture;
+  search.sources[source] = {
+    ...(search.sources[source] || {}),
+    matchUrl: prev.matchUrl,
+    status: prev.status,
+    attempts: prev.attempts,
+    liveAttempts: prev.liveAttempts,
+    lastAttemptAt: prev.lastAttemptAt,
+    slotsDone: prev.slotsDone,
+    confidence: prev.confidence,
+    manual: true,
+    broken: false,
+    brokenAt: null,
+  };
+  return aggregateMatchUrlFields({
+    ...fixture,
+    matchUrlSearch: search,
+  });
+}
+
+function manualMatchUrlStoppedWorking({
+  playableCount = 0,
+  error = null,
+  minutesUntilKickoff: mins = null,
+  hadValidatedStream = false,
+} = {}) {
+  if (Number(playableCount) > 0) return false;
+  const reason = String(error || '').toUpperCase();
+  if (reason === 'HTTP_404' || reason === 'HTTP_410' || reason === 'INVALID_URL') return true;
+  if (
+    reason === 'TIMEOUT' ||
+    reason === 'HTTP_403' ||
+    reason === 'BROWSER_ERROR' ||
+    reason === 'HEADER_CAPTURE_DEFERRED'
+  ) {
+    return false;
+  }
+  if (hadValidatedStream) return true;
+  if (mins != null && mins <= 0) return true;
+  return false;
 }
 
 function clearSourceMatchUrl(fixture, sourceName) {
@@ -672,6 +812,12 @@ module.exports = {
   getSourceMatchUrlState,
   sourceHasSavedMatchUrl,
   neverSearchedMatchUrl,
+  fixtureHasManualMatchUrl,
+  fixtureHasAnySavedMatchUrl,
+  fixtureHasBrokenManualMatchUrl,
+  markManualMatchUrlBroken,
+  clearManualMatchUrlBroken,
+  manualMatchUrlStoppedWorking,
   matchUrlHuntCatchupSlot,
   inMatchUrlHuntWindow,
   needsMatchUrlDiscovery,

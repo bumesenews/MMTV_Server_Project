@@ -56,6 +56,29 @@ function resolveSourceFromUrl(sources, matchUrl, preferredName) {
   return null;
 }
 
+/**
+ * Extract uses the page host. A Cakhia/Socolive dropdown value must not send
+ * another website through those parsers. Mock sources with no domains still
+ * match a preferred name so existing extract tests keep working.
+ */
+function resolveMainLiveExtractSource(sources, matchUrl, preferredName) {
+  const list = Array.isArray(sources) ? sources : [];
+  const hostHit = resolveSourceFromUrl(list, matchUrl, '');
+  if (hostHit) return hostHit;
+
+  const pref = String(preferredName || '').trim().toLowerCase();
+  if (!pref || pref === 'auto' || pref === 'other' || pref.startsWith('other:')) {
+    return null;
+  }
+  const named = list.find((s) => String(s.name || '').toLowerCase() === pref);
+  if (!named) return null;
+  const hosts = sourceHosts(named.config || named);
+  const host = hostOf(matchUrl);
+  if (!hosts.length || !host) return named;
+  if (hosts.some((h) => hostMatches(host, h))) return named;
+  return null;
+}
+
 function hasAutomaticStream(match) {
   return (match?.streams || []).some((s) => {
     const src = String(s.source || '').toLowerCase();
@@ -163,6 +186,7 @@ module.exports = {
   looksLikeM3u8,
   hostOf,
   resolveSourceFromUrl,
+  resolveMainLiveExtractSource,
   matchUrlEntries,
   urlExtractPlan,
   mainLiveExtractPlan,

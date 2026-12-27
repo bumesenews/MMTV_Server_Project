@@ -12,6 +12,7 @@ const {
   isMainLiveAutoStatusEligible,
   resolveMainLiveAutoStatus,
 } = require('./mainLiveStatus');
+const { resolveManualMatchUrlSource } = require('../../sources/matchStreamSites');
 
 /**
  * Admin-owned MainLive feed (mainlive.json) — separate from scraped matches.json.
@@ -671,13 +672,19 @@ function normalizeAdminPageUrl(raw) {
 
 function postedMatchUrlRows(body = {}) {
   const rows = [];
+  const seen = new Set();
   const push = (raw, fallbackSource) => {
     if (raw == null || raw === '') return;
+    const url = normalizeAdminPageUrl(
+      typeof raw === 'string' ? raw : raw?.url || raw?.matchUrl || ''
+    );
+    if (!url || seen.has(url)) return;
+    seen.add(url);
     if (typeof raw === 'string') {
-      rows.push({ url: raw, source: fallbackSource || '' });
+      rows.push({ url, source: fallbackSource || '' });
       return;
     }
-    if (typeof raw === 'object') rows.push(raw);
+    rows.push({ ...raw, url });
   };
   if (Array.isArray(body.matchUrls)) {
     for (const row of body.matchUrls) push(row, body.source || body.matchUrlSource);
@@ -702,9 +709,12 @@ function dedupeMatchUrls(rawRows, prevByUrl) {
       typeof raw === 'object' &&
       (Object.prototype.hasOwnProperty.call(raw, 'source') ||
         Object.prototype.hasOwnProperty.call(raw, 'matchUrlSource'));
-    const source = hasSource
+    const requested = hasSource
       ? String(raw.source || raw.matchUrlSource || '').trim() || null
       : prev?.source || null;
+    const source = looksLikeM3u8(url)
+      ? requested
+      : resolveManualMatchUrlSource(requested, url);
     out.push({
       url,
       source,

@@ -22,7 +22,7 @@
           "homeTeam": "Manchester United",
           "awayTeam": "Liverpool"
         },
-        "luongson": {
+        "cakhia": {
           "league": "EPL",
           "homeTeam": "Man Utd",
           "awayTeam": "Liverpool FC"
@@ -30,18 +30,18 @@
         "sourceB": "曼彻斯特联"
       },
       "sourcePages": {
-        "luongson": "https://luongsontvv.org/example",
+        "cakhia": "https://cakhiazcl.tv/example",
         "socolive": "https://socoliveku.cc/example"
       },
       "streams": [
         {
-          "source": "luongson",
+          "source": "cakhia",
           "type": "m3u8",
           "quality": "HD",
           "url": "https://example.com/live/master.m3u8",
           "headers": {
             "User-Agent": "Mozilla/5.0",
-            "Referer": "https://luongsontvv.org/"
+            "Referer": "https://cakhiazcl.tv/"
           },
           "active": true,
           "checkedAt": "2026-07-16T12:00:00.000Z"

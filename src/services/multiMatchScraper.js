@@ -78,7 +78,7 @@ const CLOUDFLARE_MARKERS =
  * 1) One Axios GET of the live list HTML
  * 2) Extract all `truc-tiep/...` detail URLs
  * 3) Match only fixtures in Match URL slots (−60/−45/−30) via scoreStreamMatch
- * 4) Puppeteer fallback (memory-optimized browser) if Axios/Cloudflare/empty
+ * 4) Chrome only after the other website also failed to supply Match URLs
  */
 class MultiMatchScraper {
   constructor({
@@ -108,7 +108,13 @@ class MultiMatchScraper {
    * @param {object} [opts.config] - source config (selectors for league context)
    * @returns {Promise<object[]>} discovered rows keyed to fotmob matchId + matchUrl
    */
-  async discoverForFixtures({ listUrls = [], fixtures = [], config = {} } = {}) {
+  async discoverForFixtures({
+    listUrls = [],
+    fixtures = [],
+    config = {},
+    allowPuppeteer = true,
+    puppeteerOnly = false,
+  } = {}) {
     const due = (fixtures || []).filter((f) => this.isFixtureDue(f));
     if (!due.length) {
       logger.debug(`${this.sourceName} multi-match: no fixtures in Match URL window`);
@@ -119,30 +125,40 @@ class MultiMatchScraper {
     if (!urls.length) return [];
 
     let entries = [];
-    let method = 'axios';
+    let method = puppeteerOnly ? 'puppeteer' : 'axios';
 
-    try {
-      entries = await this.fetchListEntriesAxios(urls, config);
-      if (!entries.length) {
-        throw new Error('empty_match_links');
+    if (puppeteerOnly) {
+      if (!this.browser) {
+        throw new Error('puppeteer_unavailable');
       }
-    } catch (err) {
-      if (shouldSkipPuppeteerListFallback(err) || !this.browser) {
-        logEvent(events.SCRAPER_ERROR, `${this.sourceName} list scrape failed`, {
-          source: this.sourceName,
-          error: err.message,
-          skipPuppeteer: shouldSkipPuppeteerListFallback(err),
-        });
-        throw err;
-      }
-      logger.warn(`${this.sourceName} list Axios failed — Puppeteer fallback`, {
-        source: this.sourceName,
-        error: err.message,
-      });
-      method = 'puppeteer';
       entries = await this.fetchListEntriesPuppeteer(urls, config);
       if (!entries.length) {
-        throw new Error(`${err.message}; puppeteer_empty`);
+        throw new Error('puppeteer_empty');
+      }
+    } else {
+      try {
+        entries = await this.fetchListEntriesAxios(urls, config);
+        if (!entries.length) {
+          throw new Error('empty_match_links');
+        }
+      } catch (err) {
+        if (!allowPuppeteer || shouldSkipPuppeteerListFallback(err) || !this.browser) {
+          logEvent(events.SCRAPER_ERROR, `${this.sourceName} list scrape failed`, {
+            source: this.sourceName,
+            error: err.message,
+            skipPuppeteer: !allowPuppeteer || shouldSkipPuppeteerListFallback(err),
+          });
+          throw err;
+        }
+        logger.warn(`${this.sourceName} list Axios failed — Puppeteer fallback`, {
+          source: this.sourceName,
+          error: err.message,
+        });
+        method = 'puppeteer';
+        entries = await this.fetchListEntriesPuppeteer(urls, config);
+        if (!entries.length) {
+          throw new Error(`${err.message}; puppeteer_empty`);
+        }
       }
     }
 
@@ -557,7 +573,7 @@ class MultiMatchScraper {
 
 /**
  * List APIs:
- * - Cakhia / Xoilac / Socolive: { success, data: { htmls: [...] } }
+ * - Cakhia / Socolive: { success, data: { htmls: [...] } }
  * - ColaTV gvapi: { code, data: { "slug-id": { homeTeamName, ... } } }
  */
 function unwrapListPayload(raw, siteOrigin = '') {
@@ -613,6 +629,11 @@ function shouldSkipPuppeteerListFallback(err) {
   return cls === 'TIMEOUT' && /connect ETIMEDOUT|ENETUNREACH|EHOSTUNREACH/i.test(msg);
 }
 
+function isBlockedMatchUrlListError(err) {
+  const msg = String(err?.message || err || '');
+  return /antibot_or_empty_html|empty_match_links|puppeteer_empty|cloudflare|blocked/i.test(msg);
+}
+
 function absoluteUrl(href, baseUrl) {
   const raw = sanitizeDiscoveredHref(href);
   if (!raw || raw.startsWith('#') || raw.startsWith('javascript:')) return '';
@@ -623,7 +644,7 @@ function absoluteUrl(href, baseUrl) {
   }
 }
 
-/** Outer match-card roots used by Cakhia / Mitom / Socolive / Xoilac list HTML. */
+/** Outer match-card roots used by Cakhia / Socolive list HTML. */
 const PER_MATCH_CARD_SEL =
   '.match-football-item, .main-grid-match, .grid-matches__item, .match-item, .match-card, .fixture-item, .event-card, .event-item, .schedule-item';
 
@@ -702,4 +723,6 @@ module.exports = {
   MultiMatchScraper,
   DEFAULT_LINK_PATTERN,
   canonicalMatchDiscoveryUrl,
+  shouldSkipPuppeteerListFallback,
+  isBlockedMatchUrlListError,
 };

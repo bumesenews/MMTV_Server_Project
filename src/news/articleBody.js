@@ -97,9 +97,56 @@ async function fetchArticleHtml(url, { timeoutMs, userAgent, httpGet, maxBytes =
   return html;
 }
 
+const HEADLINE_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'after', 'before', 'into',
+  'over', 'as', 'win', 'wins', 'won', 'beat', 'beats', 'have', 'has', 'had',
+  'will', 'says', 'said', 'news', 'football', 'soccer', 'live',
+]);
+
+function significantTokens(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s'-]/g, ' ')
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 4 && !HEADLINE_STOPWORDS.has(token));
+}
+
+function headlineNames(title) {
+  return String(title || '').match(/\b[A-Z][a-zA-Z'-]{2,}\b/g) || [];
+}
+
+function articleBodyMatchesHeadline(article, body) {
+  const title = String(article?.originalTitle || article?.title || '').trim();
+  const summary = String(article?.originalSummary || article?.summary || '').trim();
+  const bodyText = String(body || '').trim();
+  if (!title || !bodyText) return false;
+
+  const lowerBody = bodyText.toLowerCase();
+  const lowerTitle = title.toLowerCase();
+  const liveBlog = /\b(live blog|as it happened|minute[- ]by[- ]minute)\b/i.test(bodyText);
+  const ranking = /\b(power rankings?|rankings?:|women'?s ranking|ranked list)\b/i.test(bodyText);
+  if (liveBlog && !/\blive\b/i.test(title)) return false;
+  if (ranking && !/\brank/i.test(title)) return false;
+
+  const titleTokens = significantTokens(title);
+  const titleHits = titleTokens.filter((token) => lowerBody.includes(token));
+  const summaryTokens = significantTokens(summary).slice(0, 10);
+  const summaryHits = summaryTokens.filter((token) => lowerBody.includes(token));
+  const names = headlineNames(title);
+  const nameHits = names.filter((name) => bodyText.includes(name));
+
+  if (titleTokens.length > 0 && titleHits.length >= Math.min(2, titleTokens.length)) return true;
+  if (nameHits.length >= 1 && (titleHits.length >= 1 || summaryHits.length >= 1)) return true;
+  if (summaryTokens.length >= 2 && summaryHits.length >= 2 && titleHits.length >= 1) return true;
+  if (titleTokens.length === 1 && titleHits.length === 1 && summaryHits.length >= 1) return true;
+  if (!titleTokens.length && lowerBody.includes(lowerTitle.slice(0, 24))) return true;
+  return false;
+}
+
 function sourceTextForTranslation(article) {
   const body = String(article?.sourceBody || '').trim();
-  if (body) return body;
+  if (body && articleBodyMatchesHeadline(article, body)) return body;
   return String(article?.originalSummary || article?.summary || '').trim();
 }
 
@@ -117,9 +164,8 @@ function myanmarLooksShort(article, minLength = 400) {
   const myanmar = String(article?.myanmarSummary || '').trim();
   if (!myanmar) return true;
   const source = sourceTextForTranslation(article);
-  const lines = myanmarLineCount(myanmar);
-  if (source.length >= 1400) return lines < 10;
   const min = Math.max(80, Number(minLength) || 400);
+  if (source.length >= 1400) return myanmar.length < Math.min(600, Math.floor(source.length * 0.12));
   return myanmar.length < Math.min(280, Math.floor(min * 0.7));
 }
 
@@ -166,12 +212,26 @@ async function enrichArticleSummary(article, { config, httpGet, log } = {}) {
     if (!body || body.length < current.length + 80) {
       return { ...article, imageUrl, bodyExtracted: true, imageExtracted: true };
     }
+    if (!articleBodyMatchesHeadline(article, body)) {
+      log?.warn?.('News article body did not match the RSS headline; keeping RSS summary', {
+        articleId: article.id,
+        url: article.url,
+      });
+      return {
+        ...article,
+        imageUrl,
+        bodyExtracted: true,
+        imageExtracted: true,
+        bodyRelevant: false,
+      };
+    }
     return {
       ...article,
       imageUrl,
       sourceBody: body,
       bodyExtracted: true,
       imageExtracted: true,
+      bodyRelevant: true,
     };
   } catch (err) {
     log?.warn?.('News article body fetch failed; keeping RSS summary', {
@@ -216,6 +276,7 @@ module.exports = {
   needsLongerSummary,
   needsFullerMyanmar,
   sourceTextForTranslation,
+  articleBodyMatchesHeadline,
   myanmarLineCount,
   DEFAULT_BODY_MAX_BYTES,
 };

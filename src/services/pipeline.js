@@ -32,6 +32,7 @@ const { hasDataChanged } = require('../utils/compare');
 const { HighlightSource } = require('../sources/highlight');
 const { isDirectMediaUrl } = require('../sources/highlightMedia');
 const { buildEngineStreamingSources } = require('../sources/registry');
+const { stripRetiredStreamingMatch } = require('../sources/matchStreamSites');
 const { HighlightManager } = require('./highlightManager');
 const {
   checkHighlightPlayable,
@@ -523,8 +524,8 @@ class Pipeline {
       doc = this.admin.sources.applyToSourcesDoc(sourcesDoc);
     }
 
-    // Config-driven: every enabled type=streaming source (except soco/http)
-    // is collected in parallel across matches — never stop after first hit.
+    // Match URL and stream URL discovery uses only Cakhia and Socolive.
+    // Both enabled sources are collected in parallel — never stop after first hit.
     return buildEngineStreamingSources(doc, {
       browserManager: this.browser,
       normalizer: this.normalizer,
@@ -1069,6 +1070,17 @@ class Pipeline {
       });
       this._mainLiveExtractDone = true;
 
+      // Admin may have saved a Match URL while MainLive extract was running.
+      if (this.admin?.overrides) {
+        fixtures = fixtures.map((f) =>
+          this.admin.overrides.applyManualMatchUrlsToFixture(f)
+        );
+      }
+      if (this.admin?.adminMatches) {
+        await this.admin.adminMatches.load();
+        fixtures = this.admin.adminMatches.applyToMatches(fixtures);
+      }
+
       let matches;
       try {
         matches = await engine.collectForFixtures(fixtures, { force: forceStreamCheck });
@@ -1486,9 +1498,9 @@ class Pipeline {
         byId.get(f.matchId) ||
         (fm != null && fm !== '' ? byFotmob.get(String(fm)) : null);
       const repaired = this.normalizer.repairMatchLeague(f);
-      if (!prev) return enrichMatchState(repaired);
+      if (!prev) return stripRetiredStreamingMatch(enrichMatchState(repaired));
 
-      return enrichMatchState({
+      return stripRetiredStreamingMatch(enrichMatchState({
         ...repaired,
         streams: Array.isArray(prev.streams) ? prev.streams : [],
         sourcePages: { ...(prev.sourcePages || {}), ...(repaired.sourcePages || {}) },
@@ -1547,7 +1559,7 @@ class Pipeline {
         manual: Boolean(prev.manual || repaired.manual),
         pinned: Boolean(prev.pinned || repaired.pinned),
         featured: Boolean(prev.featured || repaired.featured),
-      });
+      }));
     });
   }
 
@@ -2655,6 +2667,7 @@ class Pipeline {
     }
     if (
       this.running ||
+      this._pendingMatches ||
       this.hasLiveExtractDemand() ||
       this.highlightRunning ||
       this.resultsRunning ||
@@ -2665,6 +2678,7 @@ class Pipeline {
       this._queueNews();
       logger.warn('Live job active — queue news job', {
         running: this.running,
+        pendingMatches: this._pendingMatches,
         highlightRunning: this.highlightRunning,
         resultsRunning: this.resultsRunning,
         playbackRunning: this.playbackRunning,
@@ -2702,9 +2716,20 @@ class Pipeline {
           // Drain stays marked busy until this tick returns. The tick is that
           // drained job, so it must not treat the drain flag as Live activity.
           if (snapshot.drainingQueued === true) snapshot.drainingQueued = false;
+          // Matches cron can queue while this news tick owns the slot. That
+          // queued Matches job must wait; it must not abort the news run.
+          if (snapshot.pending && typeof snapshot.pending === 'object') {
+            snapshot.pending = { ...snapshot.pending, matches: false };
+          }
           return snapshot;
         },
       });
+      if (
+        result?.paused &&
+        (result.reason === 'pending_matches' || result.reason === 'matches_running')
+      ) {
+        this._queueNews();
+      }
       this.lastNewsRun = {
         ok: Boolean(result?.ok),
         paused: Boolean(result?.paused),

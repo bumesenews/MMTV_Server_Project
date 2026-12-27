@@ -211,7 +211,7 @@ function originReferer(url) {
 }
 
 /**
- * Cakhia/Xoilac list_stream players sit on hexvaridstreamnode; the HLS CDN
+ * Cakhia list_stream players sit on hexvaridstreamnode; the HLS CDN
  * (domaincdn / domainkqt) 403s when Referer is the public site homepage.
  */
 const CAKHIA_PLAYER_REFERER = 'https://ck.hexvaridstreamnode.com/';
@@ -373,7 +373,7 @@ function mergePlaybackHeaders({
     merged[name] = value;
   }
 
-  // Off-site HLS 403s when Referer is the public homepage (cakhiazaa.tv / xoilac…).
+  // Off-site HLS 403s when Referer is the public homepage.
   if (streamUrl && isPublicHomepageReferer(merged.Referer, sourceConfig, matchPageUrl)) {
     let streamHost = '';
     try {
@@ -620,6 +620,19 @@ function streamsHaveRequiredPlaybackHeaders(streams) {
   return list.length > 0 && list.every((stream) => playbackHeadersCaptured(stream));
 }
 
+/**
+ * Optional Chrome header capture is only needed when a validated stream is
+ * still missing publish headers. Cookie is required only when the source says so.
+ */
+function streamsReadyWithoutBrowserCapture(streams, sourceConfig = {}) {
+  const list = Array.isArray(streams) ? streams.filter((stream) => stream?.url) : [];
+  if (!list.length) return false;
+  return list.every(
+    (stream) =>
+      playbackHeadersCaptured(stream) || isFlutterPublishableStream(stream, sourceConfig)
+  );
+}
+
 /** Automatic streams may publish only when their source header rules pass. */
 function isSingleSourceConfig(value) {
   return Boolean(
@@ -745,6 +758,7 @@ module.exports = {
   playbackHeaderRules,
   playbackHeadersReady,
   streamsHaveRequiredPlaybackHeaders,
+  streamsReadyWithoutBrowserCapture,
   isFlutterPublishableStream,
   rawMainLivePlaybackHeaders,
   rawMainLiveHeadersReady,

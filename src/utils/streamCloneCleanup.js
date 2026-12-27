@@ -1,9 +1,10 @@
 const { normalizeStreamUrl } = require('./compare');
 const { getSourceMatchUrlState, sourceHasSavedMatchUrl } = require('./matchUrlDiscovery');
+const { RETIRED_STREAMING_SOURCE_NAMES } = require('../sources/matchStreamSites');
 
 const SOURCE_NAME_TOKENS = new Set(
-  ['cakhia', 'xoilac', 'socolive', 'phut', '90phut', 'mitomtm', 'mitom', 'manual', 'stream'].map(
-    (s) => s.toLowerCase()
+  ['cakhia', 'socolive', 'manual', 'stream', ...RETIRED_STREAMING_SOURCE_NAMES].map((s) =>
+    s.toLowerCase()
   )
 );
 
@@ -63,10 +64,10 @@ function provenanceMismatchesSource(stream) {
   const hay = `${blob} ${host}`;
   if (!source || !hay.trim()) return false;
   if (source === 'socolive') {
-    return /xl365|cakhia|xoilac|90phut|(?:^|\.)phut\./i.test(hay) && !/soco|socolive/i.test(hay);
+    return /xl365|cakhia/i.test(hay) && !/soco|socolive/i.test(hay);
   }
-  if (source === 'cakhia' || source === 'xoilac' || source === 'phut' || source === '90phut') {
-    return /soco\.|socolive/i.test(hay) && !/cakhia|xoilac|phut|xl365/i.test(hay);
+  if (source === 'cakhia') {
+    return /soco\.|socolive/i.test(hay) && !/cakhia|xl365/i.test(hay);
   }
   return false;
 }
@@ -76,9 +77,9 @@ function refererClearlyWrongForSource(stream) {
   const host = refererHost(stream);
   if (!source || !host) return false;
   if (source === 'socolive') {
-    return /xl365|cakhia|xoilac|hexvaridstreamnode/i.test(host) && !/soco|socolive|textlive/i.test(host);
+    return /xl365|cakhia|hexvaridstreamnode/i.test(host) && !/soco|socolive|textlive/i.test(host);
   }
-  if (source === 'cakhia' || source === 'xoilac' || source === 'phut' || source === '90phut') {
+  if (source === 'cakhia') {
     return /soco\.|socolivepp|textliveupdaterz/i.test(host);
   }
   return false;

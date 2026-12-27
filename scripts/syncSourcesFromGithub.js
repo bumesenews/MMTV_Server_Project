@@ -1,6 +1,7 @@
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const { applyMatchStreamAllowlist } = require('../src/sources/matchStreamSites');
 
 const url =
   'https://raw.githubusercontent.com/pkutoelay-alt/football-json-delivery/refs/heads/main/config/sources.json';
@@ -13,10 +14,10 @@ https
       d += c;
     });
     res.on('end', () => {
-      const json = JSON.parse(d);
+      const json = applyMatchStreamAllowlist(JSON.parse(d));
       for (const s of json.sources || []) {
         if (!s.selectors) continue;
-        if (['cakhia', 'xoilac', 'mitomtm', 'socolive'].includes(s.name)) {
+        if (['cakhia', 'socolive'].includes(s.name)) {
           const cards = s.selectors.matchCard || [];
           for (const c of ['.match-football-item', '.main-grid-match', '.grid-matches__item']) {
             if (!cards.includes(c)) cards.unshift(c);
@@ -32,12 +33,6 @@ https
             links.push("a[href*='/truc-tiep']");
           }
           s.selectors.matchLink = links;
-        }
-        if (s.name === 'socolive' && s.playbackHeaders) {
-          s.playbackHeaders.Referer = 'https://socoliveza.tv/';
-        }
-        if (s.name === 'highlight2') {
-          s.domains = ['https://socoliveza.tv/'];
         }
       }
       json.updatedAt = new Date().toISOString();

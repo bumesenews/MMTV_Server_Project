@@ -5,6 +5,8 @@
     user: null,
     page: 'dashboard',
     matches: [],
+    matchUrlPending: {},
+    matchUrlSavingAll: false,
     sourcesConfig: null,
     serverAlerts: [],
     alertsPrimed: false,
@@ -533,9 +535,44 @@
     return [];
   }
 
+  const MATCH_STREAM_SOURCES = ['cakhia', 'socolive'];
+  const OTHER_MATCH_URL_SOURCE = 'other';
+  const MATCH_STREAM_DEFAULTS = {
+    cakhia: 'https://cakhiazcl.tv/',
+    socolive: 'https://socolivezbc.tv/',
+  };
+
+  function matchStreamSourceNames(config) {
+    const fromConfig = (config?.sources || [])
+      .filter((s) => s.type === 'streaming' && MATCH_STREAM_SOURCES.includes(s.name) && s.enabled !== false)
+      .map((s) => s.name)
+      .filter(Boolean);
+    return fromConfig.length ? fromConfig : MATCH_STREAM_SOURCES.slice();
+  }
+
+  function matchStreamDomain(config, name) {
+    const row = (config?.sources || []).find((s) => s.name === name);
+    return (row?.domains || [])[0] || MATCH_STREAM_DEFAULTS[name] || '';
+  }
+
+  function matchUrlSourceValue(selected) {
+    const value = String(selected || '').trim().toLowerCase();
+    if (value === OTHER_MATCH_URL_SOURCE || value.startsWith(`${OTHER_MATCH_URL_SOURCE}:`)) {
+      return OTHER_MATCH_URL_SOURCE;
+    }
+    return value;
+  }
+
+  function matchUrlSourceLabel(name) {
+    if (!name) return 'Auto';
+    if (name === OTHER_MATCH_URL_SOURCE) return 'Other website';
+    return name;
+  }
+
   function matchUrlSourceOptions(selected) {
-    return ['', 'cakhia', 'xoilac', 'socolive', 'mitomtm']
-      .map((s) => `<option value="${s}" ${selected === s ? 'selected' : ''}>${s || 'Auto'}</option>`)
+    const current = matchUrlSourceValue(selected);
+    return ['', ...MATCH_STREAM_SOURCES, OTHER_MATCH_URL_SOURCE]
+      .map((s) => `<option value="${s}" ${current === s ? 'selected' : ''}>${matchUrlSourceLabel(s)}</option>`)
       .join('');
   }
 
@@ -549,7 +586,7 @@
           <select data-ml-source>${matchUrlSourceOptions(source)}</select>
         </label>
         <label>Match page URL
-          <input data-ml-url type="text" value="${esc(url)}" placeholder="https://…/truc-tiep/…" />
+          <input data-ml-url type="text" value="${esc(url)}" placeholder="https://… match page URL" />
         </label>
         <button type="button" class="danger" data-remove-url>Remove</button>`;
       wrap.querySelector('[data-remove-url]').addEventListener('click', () => {
@@ -565,6 +602,91 @@
     box.innerHTML = '<button type="button" class="secondary" data-add-url>+ Add URL</button>';
     box.querySelector('[data-add-url]').addEventListener('click', () => addRow());
     list.forEach((row) => addRow(row.url, row.source));
+  }
+
+  function isHttpMatchUrl(url) {
+    try {
+      return /^https?:$/i.test(new URL(url).protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  function savedManualMatchUrl(match, source, url) {
+    const wanted = String(url || '').trim();
+    const wantedSource = String(source || '').trim().toLowerCase();
+    return (match?.override?.manualMatchUrls || []).some((row) => {
+      const rowSource = String(row.source || '').trim().toLowerCase();
+      const sameSource =
+        rowSource === wantedSource ||
+        (wantedSource === OTHER_MATCH_URL_SOURCE && rowSource.startsWith('other:'));
+      return sameSource && String(row.url || '').trim() === wanted;
+    });
+  }
+
+  function collectPendingMatchUrls() {
+    const pending = state.matchUrlPending || {};
+    const valid = [];
+    const invalid = [];
+    for (const [matchId, row] of Object.entries(pending)) {
+      const source = String(row?.source || '').trim();
+      const url = normalizePageUrl(row?.url || '');
+      if (!url) continue;
+      if (!source) {
+        invalid.push({ matchId, source, url, error: 'Select a source' });
+        continue;
+      }
+      if (!isHttpMatchUrl(url)) {
+        invalid.push({ matchId, source, url, error: 'Invalid Match URL' });
+        continue;
+      }
+      const match = (state.matches || []).find((item) => item.matchId === matchId);
+      if (savedManualMatchUrl(match, source, url)) continue;
+      valid.push({ matchId, source, url });
+    }
+    return { valid, invalid };
+  }
+
+  function syncMatchUrlPendingFromDom() {
+    pageEl.querySelectorAll('tr[data-id]').forEach((tr) => {
+      const matchId = tr.dataset.id;
+      const source = tr.querySelector('[data-act="match-url-source"]')?.value || '';
+      const url = tr.querySelector('[data-act="match-url"]')?.value || '';
+      if (!String(url).trim()) {
+        delete state.matchUrlPending[matchId];
+        return;
+      }
+      state.matchUrlPending[matchId] = { source, url };
+    });
+  }
+
+  function updateSaveAllUrlsButton() {
+    const btn = $('#btn-save-all-urls');
+    const status = $('#save-all-urls-status');
+    if (!btn) return;
+    const { valid, invalid } = collectPendingMatchUrls();
+    const count = valid.length;
+    btn.textContent = `Save All URLs (${count})`;
+    btn.disabled = state.matchUrlSavingAll || count === 0;
+    if (status) {
+      if (state.matchUrlSavingAll) status.textContent = 'Saving pending Match URLs…';
+      else if (count === 0 && invalid.length) status.textContent = `${invalid.length} pending URL${invalid.length === 1 ? ' needs' : 's need'} correction`;
+      else if (count === 0) status.textContent = 'No pending Match URLs';
+      else status.textContent = `${count} pending Match URL${count === 1 ? '' : 's'}`;
+    }
+    pageEl.querySelectorAll('tr[data-id]').forEach((tr) => {
+      const badge = tr.querySelector('[data-pending-url]');
+      if (!badge) return;
+      const row = state.matchUrlPending[tr.dataset.id];
+      const url = normalizePageUrl(row?.url || '');
+      if (!url) {
+        badge.hidden = true;
+        badge.textContent = '';
+        return;
+      }
+      badge.hidden = false;
+      badge.textContent = isHttpMatchUrl(url) ? 'Pending' : 'Invalid URL';
+    });
   }
 
   function normalizePageUrl(raw) {
@@ -716,6 +838,13 @@
           </div>
           <div class="ml-block">
             <div class="ml-block-head">
+              <h4>Match page URLs</h4>
+            </div>
+            <p class="muted" style="margin:0">Cakhia, Socolive, or any other match page. Each page URL must be unique across MainLive.</p>
+            <div id="mainlive-match-urls"></div>
+          </div>
+          <div class="ml-block">
+            <div class="ml-block-head">
               <h4>Streams</h4>
               <button type="button" class="secondary" id="mainlive-add-stream">+ Add stream</button>
             </div>
@@ -748,6 +877,15 @@
               <span>${esc(m.date || '')} ${esc(formatClock12(m.time || m.kickoff))} <span class="muted">Yangon</span></span>
               ${m.pinned ? '<span class="badge">PIN</span>' : ''}
               ${m.featured ? '<span class="badge">FEAT</span>' : ''}
+              ${m.matchUrlStatus ? `<span class="badge">${esc(m.matchUrlStatus)}</span>` : ''}
+            </div>
+            <div class="ml-block">
+              <div class="ml-block-head">
+                <h4>Match page URLs</h4>
+                <span class="muted">${mainLivePageUrls(m).length} saved</span>
+              </div>
+              <div class="ml-url-box"></div>
+              <div><button type="button" class="secondary" data-act="save-match-url" title="Save page URLs. m3u8 search runs from 30 minutes before kickoff until 30 minutes after">Save URLs</button></div>
             </div>
             <div class="ml-block">
               <div class="ml-block-head">
@@ -857,6 +995,12 @@
     }
     addStreamRow('HD');
     $('#mainlive-add-stream').addEventListener('click', () => addStreamRow('SD'));
+    mountMatchUrlEditor($('#mainlive-match-urls'), []);
+    pageEl.querySelectorAll('.ml-card .ml-url-box').forEach((box) => {
+      const id = box.closest('.ml-card')?.dataset.id;
+      const match = state.mainlive.find((item) => item.matchId === id);
+      mountMatchUrlEditor(box, mainLivePageUrls(match));
+    });
 
     const fillLeagueIcon = () => {
       const name = String(form.league.value || '').trim().toLowerCase();
@@ -905,6 +1049,7 @@
             date: fd.get('date'),
             time: time12FromFields(fd.get('timeHour'), fd.get('timeMinute'), fd.get('timePeriod')),
             status: fd.get('status'),
+            matchUrls: readMatchUrls($('#mainlive-match-urls')),
             embed: fd.get('embed'),
             streams,
           }),
@@ -949,6 +1094,21 @@
         try {
           const cleared = await api(`/mainlive/${encodeURIComponent(id)}/stream-url`, { method: 'DELETE' });
           toastMainLive(cleared, 'Stream URL deleted · mainlive.json published');
+          renderMainLive();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+      tr.querySelector('[data-act="save-match-url"]')?.addEventListener('click', async () => {
+        const matchUrls = readMatchUrls(tr.querySelector('.ml-url-box'));
+        if (!matchUrls.length) return toast('Enter a match page URL', 'error');
+        try {
+          toast('Saving match URLs…');
+          const result = await api(`/mainlive/${encodeURIComponent(id)}/match-url`, {
+            method: 'POST',
+            body: JSON.stringify(matchUrlSaveBody(matchUrls)),
+          });
+          toastMainLive(result, mainLiveExtractToast(result));
           renderMainLive();
         } catch (err) {
           toast(err.message, 'error');
@@ -1156,27 +1316,23 @@
     const tableScroll = keepScroll
       ? pageEl.querySelector('.table-wrap')?.scrollTop || 0
       : 0;
+    if (alreadyHere) syncMatchUrlPendingFromDom();
     setTitle('Match (admin-match.json)');
     const [matchData, sourceData] = await Promise.all([
       api('/matches'),
       api('/sources').catch(() => ({ sources: [], config: null })),
     ]);
     state.matches = matchData.matches || [];
-    const streamingSources = (sourceData.config?.sources || [])
-      .filter((s) => s.type === 'streaming' && s.enabled !== false)
-      .map((s) => s.name)
-      .filter(Boolean);
-    const sourceNames = streamingSources.length
-      ? streamingSources
-      : ['cakhia', 'xoilac', 'socolive', 'luongson', '90phut', 'yyzb'];
-    const sourceOpts = sourceNames
-      .map((name) => `<option value="${esc(name)}">${esc(name)}</option>`)
-      .join('');
+    const sourceNames = matchStreamSourceNames(sourceData.config);
 
     pageEl.innerHTML = `
       <div class="panel">
         <p class="muted">Live <code>admin-match.json</code> feed (${esc(String(matchData.matchCount ?? state.matches.length))} matches) · generated ${esc(matchData.generatedAt || '—')} · ${esc(matchData.timezone || 'Asia/Yangon')}</p>
         <p class="muted">Fixtures come from FotMob, then ESPN, then Socolive only when both official sources list none. Each row shows that source. Add a Match URL on a row, or use Manual Streams for m3u8.</p>
+        <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
+          <button type="button" id="btn-save-all-urls" disabled>Save All URLs (0)</button>
+          <span class="muted" id="save-all-urls-status">No pending Match URLs</span>
+        </div>
       </div>
       <div class="panel">
         <div class="table-wrap">
@@ -1187,7 +1343,14 @@
               </tr>
             </thead>
             <tbody>
-              ${state.matches.map((m) => `
+              ${state.matches.map((m) => {
+                const pending = state.matchUrlPending[m.matchId] || null;
+                const pendingSource = pending?.source || '';
+                const pendingUrl = pending?.url || '';
+                const rowSourceOpts = [...sourceNames, OTHER_MATCH_URL_SOURCE]
+                  .map((name) => `<option value="${esc(name)}" ${pendingSource === name ? 'selected' : ''}>${esc(matchUrlSourceLabel(name))}</option>`)
+                  .join('');
+                return `
                 <tr data-id="${esc(m.matchId)}">
                   <td>
                     <strong>${esc(m.homeTeam)} vs ${esc(m.awayTeam)}</strong>
@@ -1204,6 +1367,7 @@
                           ? ' <span class="badge">AUTO Match URL</span>'
                           : ''}
                       ${m.adminManual?.streamUrl ? ' <span class="badge manual">MANUAL Stream</span>' : ''}
+                      <span class="badge preparing" data-pending-url hidden></span>
                     </div>
                     ${m.matchUrl ? `<div class="muted" style="font-size:0.75rem;word-break:break-all">${esc(m.matchUrl)}</div>` : ''}
                     ${(m.override?.manualMatchUrls || []).map((u) => `
@@ -1214,9 +1378,9 @@
                       </div>`).join('')}
                     <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:4px">
                       <select data-act="match-url-source" style="width:auto;min-width:88px">
-                        ${sourceOpts}
+                        ${rowSourceOpts}
                       </select>
-                      <input data-act="match-url" type="text" placeholder="https://.../truc-tiep/..." style="flex:1;min-width:140px" />
+                      <input data-act="match-url" type="text" placeholder="https://... match page URL" value="${esc(pendingUrl)}" style="flex:1;min-width:140px" />
                       <button class="secondary" data-act="save-match-url" title="Save page URL — scraper will extract m3u8">Add URL</button>
                     </div>
                   </td>
@@ -1246,7 +1410,8 @@
                       <button class="danger" data-act="delete">${m.isManual || m.manual ? 'Delete' : 'Hide'}</button>
                     </div>
                   </td>
-                </tr>`).join('') || '<tr><td colspan="9" class="muted">No matches yet. Run the scraper.</td></tr>'}
+                </tr>`;
+              }).join('') || '<tr><td colspan="9" class="muted">No matches yet. Run the scraper.</td></tr>'}
             </tbody>
           </table>
         </div>
@@ -1324,6 +1489,15 @@
           toast(err.message, 'error');
         }
       });
+      const syncPending = () => {
+        const source = tr.querySelector('[data-act="match-url-source"]')?.value || '';
+        const url = tr.querySelector('[data-act="match-url"]')?.value || '';
+        if (!String(url).trim()) delete state.matchUrlPending[id];
+        else state.matchUrlPending[id] = { source, url };
+        updateSaveAllUrlsButton();
+      };
+      tr.querySelector('[data-act="match-url"]')?.addEventListener('input', syncPending);
+      tr.querySelector('[data-act="match-url-source"]')?.addEventListener('change', syncPending);
       tr.querySelector('[data-act="save-match-url"]')?.addEventListener('click', async () => {
         const source = tr.querySelector('[data-act="match-url-source"]')?.value;
         const matchUrl = normalizePageUrl(tr.querySelector('[data-act="match-url"]')?.value);
@@ -1334,12 +1508,13 @@
             method: 'POST',
             body: JSON.stringify({ source, matchUrl }),
           });
+          delete state.matchUrlPending[id];
+          const savedInput = tr.querySelector('[data-act="match-url"]');
+          if (savedInput) savedInput.value = '';
           if (result?.extractionQueued) {
-            toast('Match URL saved · this site extracts m3u8, the other sites search for the match');
-          } else if (result?.discoveryQueued) {
-            toast('Match URL saved · the other sites are searching for this match');
+            toast('Match URL saved · extracting m3u8 from this page');
           } else if (result?.extractionEligible === false) {
-            toast('Match URL saved · other sites search from −60 min, m3u8 extract waits until −30 min');
+            toast('Match URL saved · m3u8 extract waits until −30 min');
           } else {
             toast('Match URL saved');
           }
@@ -1375,6 +1550,56 @@
         }
       });
     });
+
+    $('#btn-save-all-urls')?.addEventListener('click', async () => {
+      syncMatchUrlPendingFromDom();
+      const { valid, invalid } = collectPendingMatchUrls();
+      if (!valid.length) {
+        updateSaveAllUrlsButton();
+        return toast(
+          invalid.length
+            ? 'No valid pending Match URLs to save'
+            : 'No pending Match URLs to save',
+          'error'
+        );
+      }
+      if (state.matchUrlSavingAll) return;
+      state.matchUrlSavingAll = true;
+      updateSaveAllUrlsButton();
+      try {
+        const result = await api('/matches/match-urls', {
+          method: 'POST',
+          body: JSON.stringify({ matches: valid }),
+        });
+        const savedIds = new Set(
+          (result.results || []).filter((row) => row.ok).map((row) => row.matchId)
+        );
+        for (const matchId of savedIds) {
+          delete state.matchUrlPending[matchId];
+          const savedInput = pageEl.querySelector(
+            `tr[data-id="${CSS.escape(matchId)}"] [data-act="match-url"]`
+          );
+          if (savedInput) savedInput.value = '';
+        }
+        const failed = Number(result.failed || 0);
+        const saved = Number(result.saved || 0);
+        const skipped = Number(result.skipped || 0);
+        if (saved && !failed) {
+          toast(`Saved ${saved} Match URL${saved === 1 ? '' : 's'}${skipped ? ` · skipped ${skipped}` : ''}`);
+        } else if (saved) {
+          toast(`Saved ${saved} · failed ${failed}. Failed URLs are still pending.`, 'error');
+        } else {
+          toast(result.error || 'No Match URLs were saved', 'error');
+        }
+        await renderMatches();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        state.matchUrlSavingAll = false;
+        updateSaveAllUrlsButton();
+      }
+    });
+    updateSaveAllUrlsButton();
   }
 
 
@@ -2084,14 +2309,22 @@
         </div>
       </div>
       <div class="panel">
-        <h3>Streaming sources</h3>
+        <h3>Sources</h3>
+        <p class="muted">Match pages and m3u8 streams are searched only on Cakhia and Socolive. Highlight and results feeds stay on the Feeds page.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Source</th><th>Enabled</th><th>Last Success</th><th>Last Error</th><th>Total Streams</th><th></th></tr></thead>
+            <thead><tr><th>Source</th><th>Website</th><th>Enabled</th><th>Last Success</th><th>Last Error</th><th>Total Streams</th><th></th></tr></thead>
             <tbody>
               ${(data.sources || []).map((s) => `
                 <tr>
                   <td>${esc(s.name)}</td>
+                  <td class="muted">${esc(
+                    MATCH_STREAM_SOURCES.includes(s.name)
+                      ? matchStreamDomain(data.config, s.name)
+                      : s.name === 'highlight2' || s.name === 'results'
+                        ? feedWebsite(data.config, s.name, '—')
+                        : '—'
+                  )}</td>
                   <td>${s.enabled ? 'Yes' : 'No'}</td>
                   <td class="muted">${esc(s.lastSuccessAt || '—')}</td>
                   <td class="muted">${esc(s.lastError || '—')}</td>
@@ -2133,17 +2366,118 @@
     });
   }
 
+  function feedWebsite(config, name, fallback) {
+    const row = (config?.sources || []).find((s) => s.name === name);
+    if (name === 'results') {
+      return row?.paths?.page || (row?.domains || [])[0] || fallback;
+    }
+    return (row?.domains || [])[0] || fallback;
+  }
+
+  function applyFeedDomainToSource(source, requested) {
+    const raw = String(requested || '').trim();
+    if (!source || !raw) return source;
+    let parsed;
+    try {
+      parsed = new URL(raw.includes('://') ? raw : `https://${raw}`);
+    } catch {
+      return source;
+    }
+    if (!/^https?:$/i.test(parsed.protocol)) return source;
+    const origin = `${parsed.protocol}//${parsed.host}/`;
+    const oldDomain = (source.domains || [])[0] || source.paths?.page || '';
+    let oldHost = '';
+    try {
+      oldHost = new URL(oldDomain.includes('://') ? oldDomain : `https://${oldDomain}`).hostname.replace(/^www\./i, '');
+    } catch {
+      oldHost = '';
+    }
+    const rewrite = (value) => {
+      if (typeof value !== 'string' || !oldHost) return value;
+      return value.replace(new RegExp(oldHost.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), parsed.host);
+    };
+    const next = JSON.parse(JSON.stringify(source), (_key, value) => rewrite(value));
+    if (source.name === 'results') {
+      let path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+      if (!path) {
+        try {
+          path = new URL(oldDomain.includes('://') ? oldDomain : `https://${oldDomain}`).pathname || '/kqbd/';
+        } catch {
+          path = '/kqbd/';
+        }
+      }
+      if (!path.endsWith('/')) path += '/';
+      const page = `${parsed.protocol}//${parsed.host}${path}`;
+      next.domains = [page];
+      next.paths = { ...(next.paths || {}), page };
+      return next;
+    }
+    next.domains = [origin];
+    return next;
+  }
+
+  function applyMatchStreamDomainsToConfig(content, domains) {
+    const next = content && typeof content === 'object' ? content : { sources: [] };
+    const sources = Array.isArray(next.sources) ? next.sources : [];
+    next.sources = sources
+      .filter((source) => source?.type !== 'streaming' || MATCH_STREAM_SOURCES.includes(source.name))
+      .map((source) => {
+        if (source?.name === 'highlight2' || source?.name === 'results') {
+          return applyFeedDomainToSource(source, domains[source.name]);
+        }
+        if (source?.type !== 'streaming') return source;
+        const domain = String(domains[source.name] || '').trim();
+        if (!domain) return source;
+        const origin = domain.endsWith('/') ? domain : `${domain}/`;
+        const stored = origin.replace(/\/$/, '');
+        return {
+          ...source,
+          domains: [stored],
+          notes: origin,
+          playbackHeaders: {
+            ...(source.playbackHeaders || {}),
+            Referer: origin,
+          },
+        };
+      });
+    return next;
+  }
+
   async function renderConfig() {
     setTitle('Remote Configuration');
     const data = await api('/sources');
     const sourceCount = Array.isArray(data.config?.sources) ? data.config.sources.length : 0;
     const json = JSON.stringify(data.config || { sources: [] }, null, 2);
     const emptyRemote = Boolean(data.remoteEmpty) || (data.configOrigin === 'github' && sourceCount === 0);
+    const cakhiaDomain = matchStreamDomain(data.config, 'cakhia');
+    const socoliveDomain = matchStreamDomain(data.config, 'socolive');
+    const highlight2Domain = feedWebsite(data.config, 'highlight2', 'https://socolivezq.tv/');
+    const resultsDomain = feedWebsite(data.config, 'results', 'https://socolivezcq.tv/kqbd/');
     pageEl.innerHTML = `
       <div class="panel">
-        <h3>Edit sources.json (domains, selectors, mirrors)</h3>
-        <p class="muted">Changes save to local config and GitHub (when configured). No AWS code deploy needed.</p>
-        <p class="muted">Fixture mode is <code>fixtureSource</code>: <code>auto</code>, <code>fotmob</code>, or <code>espn</code>. If both official sources list no matches, Socolive can fill the feed.</p>
+        <h3>Match URL and stream URL websites</h3>
+        <p class="muted">The scraper finds match pages and m3u8 streams only on Cakhia and Socolive. Highlight 2 and Results use their own websites. Saving updates sources.json locally and on GitHub when configured.</p>
+        <form id="match-stream-sites-form" class="grid-2">
+          <label>Cakhia website
+            <input name="cakhia" type="url" value="${esc(cakhiaDomain)}" placeholder="https://cakhiazcl.tv/" required />
+          </label>
+          <label>Socolive website
+            <input name="socolive" type="url" value="${esc(socoliveDomain)}" placeholder="https://socolivezbc.tv/" required />
+          </label>
+          <label>Highlight 2 website
+            <input name="highlight2" type="url" value="${esc(highlight2Domain)}" placeholder="https://socolivezq.tv/" required />
+          </label>
+          <label>Results website
+            <input name="results" type="url" value="${esc(resultsDomain)}" placeholder="https://socolivezcq.tv/kqbd/" required />
+          </label>
+          <div class="row" style="grid-column:1/-1">
+            <button type="submit">Save websites</button>
+          </div>
+        </form>
+      </div>
+      <div class="panel">
+        <h3>Edit sources.json (selectors, mirrors, feeds)</h3>
+        <p class="muted">Only Cakhia and Socolive are kept as streaming sources. Other streaming sites are removed on save. Fixture mode is <code>fixtureSource</code>: <code>auto</code>, <code>fotmob</code>, or <code>espn</code>. If both official sources list no matches, Socolive can fill the feed.</p>
         ${emptyRemote || data.remoteError ? `<p class="error">GitHub sources.json is empty${data.remoteError ? ` (${esc(data.remoteError)})` : ''}. Showing local config — push it to GitHub to repair the remote file.</p>` : ''}
         <textarea id="config-json" rows="22" style="width:100%;font-family:ui-monospace,monospace;font-size:0.82rem">${esc(json)}</textarea>
         <div class="row" style="margin-top:0.8rem">
@@ -2152,9 +2486,51 @@
           <span class="muted">Origin: ${esc(data.configOrigin || 'local')} · ${sourceCount} source${sourceCount === 1 ? '' : 's'}</span>
         </div>
       </div>`;
+    $('#match-stream-sites-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = new FormData(e.target);
+      const domains = {
+        cakhia: String(form.get('cakhia') || '').trim(),
+        socolive: String(form.get('socolive') || '').trim(),
+        highlight2: String(form.get('highlight2') || '').trim(),
+        results: String(form.get('results') || '').trim(),
+      };
+      try {
+        await api('/sources/match-stream-sites', {
+          method: 'PATCH',
+          body: JSON.stringify(domains),
+        });
+        toast('Websites saved');
+        renderConfig();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    const syncJsonFromFields = () => {
+      try {
+        const content = applyMatchStreamDomainsToConfig(JSON.parse($('#config-json').value), {
+          cakhia: $('#match-stream-sites-form [name="cakhia"]')?.value,
+          socolive: $('#match-stream-sites-form [name="socolive"]')?.value,
+          highlight2: $('#match-stream-sites-form [name="highlight2"]')?.value,
+          results: $('#match-stream-sites-form [name="results"]')?.value,
+        });
+        $('#config-json').value = JSON.stringify(content, null, 2);
+      } catch {
+        /* keep the JSON editor as typed until it is valid */
+      }
+    };
+    $('#match-stream-sites-form [name="cakhia"]')?.addEventListener('change', syncJsonFromFields);
+    $('#match-stream-sites-form [name="socolive"]')?.addEventListener('change', syncJsonFromFields);
+    $('#match-stream-sites-form [name="highlight2"]')?.addEventListener('change', syncJsonFromFields);
+    $('#match-stream-sites-form [name="results"]')?.addEventListener('change', syncJsonFromFields);
     $('#btn-save-config').addEventListener('click', async () => {
       try {
-        const content = JSON.parse($('#config-json').value);
+        const content = applyMatchStreamDomainsToConfig(JSON.parse($('#config-json').value), {
+          cakhia: $('#match-stream-sites-form [name="cakhia"]')?.value,
+          socolive: $('#match-stream-sites-form [name="socolive"]')?.value,
+          highlight2: $('#match-stream-sites-form [name="highlight2"]')?.value,
+          results: $('#match-stream-sites-form [name="results"]')?.value,
+        });
         await api('/sources/config', {
           method: 'PUT',
           body: JSON.stringify({ content }),
