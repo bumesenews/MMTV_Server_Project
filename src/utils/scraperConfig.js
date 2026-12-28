@@ -103,9 +103,9 @@ function loadScraperConfig(env = process.env) {
   const matchUrlLeadMin = matchUrlPreKickoffMinutes[0] || 45;
   const streamExtractPreKickoffMinutes = parseMinutesList(
     env.STREAM_EXTRACT_PRE_KICKOFF_MINUTES,
-    [30, 20, 10, 5]
+    [45, 30, 20, 10, 5]
   );
-  const streamExtractLeadMin = streamExtractPreKickoffMinutes[0] || 30;
+  const streamExtractLeadMin = streamExtractPreKickoffMinutes[0] || 45;
   const matchUrlEarlyDiscovery =
     String(env.MATCH_URL_EARLY_DISCOVERY || 'false').toLowerCase() === 'true';
   const matchUrlEarlySlot = matchUrlEarlyDiscovery

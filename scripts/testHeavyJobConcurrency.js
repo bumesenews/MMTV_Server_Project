@@ -330,7 +330,7 @@ async function main() {
     'playback cron keeps 07:40, 13:10, and 16:00',
     DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '40 7 * * *;10 13 * * *;0 16 * * *'
   );
-  assert('News cron unchanged', DEFAULT_CRONS.NEWS_CRON === '40 6,9,12,15 * * *');
+  assert('News cron unchanged', DEFAULT_CRONS.NEWS_CRON === '40 6,12,18 * * *');
   assert('Timezone Asia/Yangon', ZONE === 'Asia/Yangon');
 
   console.log(`\n${passed} passed, ${failed} failed`);

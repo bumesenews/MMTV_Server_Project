@@ -63,7 +63,7 @@ function testConfig(dir) {
   return loadNewsConfig({
     NEWS_DATA_DIR: dir,
     NEWS_HTTP_TIMEOUT_MS: '15000',
-    NEWS_MAX_ARTICLES_PER_RUN: '3',
+    NEWS_MAX_ARTICLES_PER_RUN: '2',
     NEWS_MAX_RETRY_ATTEMPTS: '3',
     NEWS_AI_REWRITE_ENABLED: 'false',
     NEWS_TELEGRAM_ENABLED: 'false',
@@ -87,7 +87,7 @@ function healthyOs() {
 
 async function run() {
   const morning = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 9 }, { zone: 'Asia/Yangon' });
-  const peak = DateTime.fromObject({ year: 2026, month: 12, day: 23, hour: 18 }, { zone: 'Asia/Yangon' });
+  const peak = DateTime.fromObject({ year: 2026, month: 12, day: 23, hour: 23, minute: 30 }, { zone: 'Asia/Yangon' });
   const afterPeak = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 6 }, { zone: 'Asia/Yangon' });
   const beforeNewsWindow = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 3 }, { zone: 'Asia/Yangon' });
 

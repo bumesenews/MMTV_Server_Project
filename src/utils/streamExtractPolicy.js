@@ -89,6 +89,50 @@ function isValidatedStream(stream) {
   return stream.validation?.ok === true;
 }
 
+/**
+ * A saved row the player can use. HTTP 403 and header-pending rows stay out,
+ * so search continues until a real playable stream is stored.
+ * MainLive rows often have a URL and no validation object; those count too.
+ */
+function isPlayableSavedStream(stream) {
+  if (!stream?.url || stream.active === false || stream.headersPending) return false;
+  if (isHttp403BlockedStream(stream)) return false;
+  if (String(stream.source || '').toLowerCase() === 'manual') return true;
+  if (stream.validation?.ok === true) return true;
+  if (stream.validation && stream.validation.ok === false) return false;
+  const marker = String(stream.validationStatus || stream.validationReason || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
+  if (marker === 'HTTP_403' || marker === '403') return false;
+  return true;
+}
+
+function matchHasPlayableStream(match) {
+  if (!match) return false;
+  const streams = Array.isArray(match.streams) ? match.streams : [];
+  if (streams.some((stream) => isPlayableSavedStream(stream))) return true;
+  if (streams.length) return false;
+  const topUrl = String(match.streamUrl || '').trim();
+  if (!topUrl) return false;
+  return isPlayableSavedStream({
+    url: topUrl,
+    source: match.source || match.matchUrlSource || 'stream',
+    validation: match.validation,
+    validationStatus: match.validationStatus,
+    validationReason: match.validationReason,
+    active: true,
+  });
+}
+
+/** Keep the first playable stream. A 403-only result keeps one blocked row. */
+function keepFirstPlayableStream(streams) {
+  const list = Array.isArray(streams) ? streams.filter((stream) => stream?.url) : [];
+  const playable = list.filter((stream) => isPlayableSavedStream(stream));
+  if (playable.length) return [playable[0]];
+  return list.slice(0, 1);
+}
+
 function validationStateOf(stream) {
   return String(
     stream?.validation?.state ||
@@ -175,8 +219,8 @@ function readSourceExtractState(streamSearch, sourceName) {
 
 /**
  * Decide whether to extract a stream from a confirmed Match URL for one source.
- * Runs from −30m through +30m. AVAILABLE / permanent FAILED / +30 stop /
- * missing Match URL / same slot → skip.
+ * Runs from −45m through +30m. A playable stream on the match, AVAILABLE /
+ * permanent FAILED / +30 stop / missing Match URL / same slot → skip.
  */
 function decideSourceExtract({
   sourceName,
@@ -191,6 +235,10 @@ function decideSourceExtract({
   const missingOwnStream =
     match != null && !sourceHasValidatedStream(match, sourceName);
   const needsMorePlayers = sourceNeedsMorePlayerStreams(match, sourceName, streamSearch);
+
+  if (matchHasPlayableStream(match)) {
+    return { skip: true, reason: 'already_available', status: st.status };
+  }
 
   if (stopped && !needsMorePlayers) {
     return { skip: true, reason: 'stopped', status: st.status };
@@ -409,6 +457,9 @@ module.exports = {
   VALIDATION_REASON,
   extractJobKey,
   isValidatedStream,
+  isPlayableSavedStream,
+  matchHasPlayableStream,
+  keepFirstPlayableStream,
   isHttp403BlockedStream,
   isKeptAfterValidation,
   sourceHasValidatedStream,

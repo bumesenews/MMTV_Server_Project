@@ -70,6 +70,7 @@ async function extractStreamsFromPage({
   matchPageUrl,
   browserManager,
   capturePlaybackHeaders = false,
+  nameFirst = false,
 }) {
   const selectors = config.selectors || {};
   const detection = config.streamDetection || {};
@@ -162,9 +163,10 @@ async function extractStreamsFromPage({
 
   const qualitySelectors = selectors.qualityButton || [];
   const buttons = page.isClosed() ? [] : await discoverQualityButtons(page, qualitySelectors);
-  const clickLimit = maxPlayerStreams();
+  const clickLimit = nameFirst ? 1 : maxPlayerStreams();
+  const skipExtraPlayers = nameFirst && hasUniqueUrl(streams);
 
-  for (const button of buttons.slice(0, clickLimit)) {
+  for (const button of skipExtraPlayers ? [] : buttons.slice(0, clickLimit)) {
     try {
       const before = new Set(
         (page.__streamCapture?.getUniqueStreams() || []).map((s) => s.url)
@@ -183,6 +185,7 @@ async function extractStreamsFromPage({
           headers: buildHeaders(item, matchPageUrl, config),
         });
       }
+      if (nameFirst && hasUniqueUrl(streams)) break;
     } catch (err) {
       logger.debug('Quality button click failed', {
         source: sourceName,

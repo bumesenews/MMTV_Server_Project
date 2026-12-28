@@ -3,8 +3,9 @@
 const { DeliveryStore } = require('./deliveryStore');
 const { publishNewsFeed } = require('./githubNewsPublisher');
 const { sendNewsArticle } = require('./telegramChannel');
-const { sendBreakingPush, isPushEligible } = require('./fcmNewsPublisher');
+const { sendBreakingPush, isPushEligible, notificationTitle, notificationBody } = require('./fcmNewsPublisher');
 const { isWithinRetention } = require('./retention');
+const { recordNewsNotification } = require('./notificationHistory');
 
 function githubReadyForPush(github, deliveryStore, articleId) {
   if (!github || github.reason === 'github_disabled' || github.reason === 'missing_github_config') {
@@ -126,6 +127,25 @@ async function deliverPush({
       deliveryStore.markPushAttempt(article.id, { error: result.error || result.reason });
       push.failed += 1;
       push.ok = false;
+    }
+    if (config.notificationHistoryPath && (result.ok || (!result.skipped && result.reason === 'push_send_failed'))) {
+      try {
+        recordNewsNotification(config.notificationHistoryPath, {
+          newsId: article.id,
+          notificationType: 'automatic',
+          title: result.payload?.notification?.title || notificationTitle(article),
+          message: result.payload?.notification?.body || notificationBody(article),
+          sentBy: 'system',
+          status: result.ok ? 'success' : 'failed',
+          errorMessage: result.ok ? null : result.error || result.reason || null,
+          messageId: result.messageId || null,
+        });
+      } catch (err) {
+        log?.error?.('Automatic news notification history write failed', {
+          articleId: article.id,
+          error: err.message,
+        });
+      }
     }
     push.results.push({
       id: article.id,

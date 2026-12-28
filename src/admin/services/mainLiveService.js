@@ -7,6 +7,7 @@ const { hashPayload, sanitizeForCompare } = require('../../utils/compare');
 const { toPublicMatch } = require('../../services/jsonGenerator');
 const { encryptPublicMatchesPayload } = require('../../utils/streamUrlCrypto');
 const { looksLikeM3u8, matchUrlEntries } = require('./mainLiveExtractPolicy');
+const { keepFirstPlayableStream } = require('../../utils/streamExtractPolicy');
 const { fillOriginFromReferer, isFlutterPublishableStream } = require('../../utils/streamHeaders');
 const {
   isMainLiveAutoStatusEligible,
@@ -313,9 +314,11 @@ class MainLiveService {
     if (!current) throw new Error('MainLive match not found');
 
     const pageUrl = String(extraction.matchUrl || current.matchUrl || '').trim();
-    const found = Array.isArray(extraction.streams)
-      ? extraction.streams.filter((s) => isFlutterPublishableStream(s, extraction.sourceConfig || {}))
-      : [];
+    const found = keepFirstPlayableStream(
+      Array.isArray(extraction.streams)
+        ? extraction.streams.filter((s) => isFlutterPublishableStream(s, extraction.sourceConfig || {}))
+        : []
+    );
     const sourceName = String(extraction.source || current.matchUrlSource || 'stream').trim();
     const preserveExisting =
       extraction.preserveExisting === true ||

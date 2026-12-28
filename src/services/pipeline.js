@@ -60,13 +60,13 @@ const { decryptMatchesList, isDeliveryEncryptionError } = require('../utils/stre
  * Main AWS processing pipeline (matches.json):
  * Load config → FotMob fixtures every run (today+tomorrow, Asia/Yangon) →
  * kickoff-relative Match URL discovery (−60/−45/−30) then stream extract
- * starting at kickoff−30m; LIVE until +180m, then END and remove the row →
+ * starting at kickoff−45m; LIVE until +180m, then END and remove the row →
  * sync matches.json (remove End rows, merge streams) → GitHub PUT if changed
  *
  * Separate jobs (non-peak — see jobSchedule.DEFAULT_CRONS):
  * - Highlights 05:00 and 08:00 (08:00 collects late 02:30 kickoffs)
  * - Results 06:00, again 10:00 when the 06:00 scrape stored nothing new
- * - News 06:40, 09:40, 12:40, 15:40 inside this process (no second PM2 app)
+ * - News 06:40, 12:40, and 18:40 inside this process (no second PM2 app)
  * - Highlight playback monitor 07:40 / 13:10 / 16:00: verify streams, recover failed URLs, discover at 13:10
  * Peak 17:00–03:00 Yangon: Matches only among heavy scrapers.
  */
@@ -536,7 +536,7 @@ class Pipeline {
 
   /**
    * MainLive is a short list, searched before the matches feed when both are due.
-   * A saved Match URL is searched from kickoff−30 until kickoff+30, every 15 minutes.
+   * A saved Match URL is searched from kickoff−45 until kickoff+30, every 15 minutes.
    */
   _beginMainLiveExtract() {
     this._mainLiveExtractActive = Math.max(0, Number(this._mainLiveExtractActive) || 0) + 1;
@@ -2439,7 +2439,11 @@ class Pipeline {
           const { loadNewsConfig } = require('../news/config');
           const { isPeakHour } = require('../news/resourceGuard');
           const newsConfig = loadNewsConfig(this.env);
-          if (isPeakHour(DateTime.now(), newsConfig)) {
+          const newsNow = DateTime.now();
+          const peakGrace =
+            newsNow.setZone(newsConfig.timezone).hour === Number(newsConfig.peakStartHour) &&
+            newsNow.setZone(newsConfig.timezone).minute < 30;
+          if (isPeakHour(newsNow, newsConfig) && !peakGrace) {
             logger.info('News peak window — dropping queued news job');
             this._pendingNews = false;
             return;
@@ -2651,7 +2655,7 @@ class Pipeline {
 
   /**
    * Football news collection, same process as Results/Highlights.
-   * Cron default 06:40, 09:40, 12:40, 15:40 Asia/Yangon.
+   * Cron default 06:40, 12:40, and 18:40 Asia/Yangon.
    * Uses RAM only while a tick is running. Does not keep a second PM2 process.
    */
   async runNews({ fromDrain = false } = {}) {

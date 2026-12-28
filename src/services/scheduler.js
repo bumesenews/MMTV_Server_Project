@@ -28,7 +28,7 @@ const { isBrowserProtocolError } = require('../utils/streamExtractPolicy');
  * └── Highlights 05:00 and 08:00 (08:00 always runs for late 02:30 kickoffs)
  * └── Highlight playback monitor 07:40, 13:10, and 16:00 (13:10 also discovers new highlights)
  * └── Results 06:00, again 10:00 when the 06:00 scrape stored no new data
- * └── News 06:40, 09:40, 12:40, and 15:40 inside this process
+ * └── News 06:40, 12:40, and 18:40 inside this process
  * Results defers while Matches or Highlights are actually running.
  * News waits for those jobs, and for Results, then uses RAM only during the tick.
  *
@@ -290,7 +290,7 @@ class Scheduler {
       domainExpression,
       timezone: 'Asia/Yangon',
       peakWindow: '17:00–03:00 Asia/Yangon (Matches only)',
-      newsWindow: '06:00–16:00 Asia/Yangon',
+      newsWindow: '06:00–23:00 Asia/Yangon',
       heavyJobPriority: 'matches > highlights > results > news',
     });
   }

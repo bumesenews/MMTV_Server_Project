@@ -268,6 +268,35 @@ async function processOneArticle(raw, { config, store, retryQueue, log, httpPost
   };
 }
 
+function revalidateHeldTranslations({ articleStore, now, log } = {}) {
+  let promoted = 0;
+  for (const article of articleStore?.articles || []) {
+    if (String(article?.translationStatus || '') !== 'needs_review') continue;
+    const myanmarTitle = String(article.myanmarTitle || '').trim();
+    const myanmarSummary = String(article.myanmarSummary || '').trim();
+    if (!myanmarTitle || !myanmarSummary) continue;
+    const candidate = {
+      ...article,
+      translationStatus: 'ok',
+      language: 'my',
+    };
+    const quality = qualityCheck(candidate, candidate);
+    if (!quality.ok) continue;
+    articleStore.upsertMany(
+      [
+        {
+          ...candidate,
+          qualityErrors: [],
+        },
+      ],
+      { now }
+    );
+    promoted += 1;
+    log?.info?.('News held translation passed recheck', { articleId: article.id });
+  }
+  return promoted;
+}
+
 function needsMyanmarTranslation(article, translations = {}) {
   if (!article?.id || isManualArticle(article)) return false;
   if (translations?.[article.id]?.myanmarTitle && translations?.[article.id]?.myanmarSummary) {
@@ -303,6 +332,8 @@ async function translateMissingArticles({
     });
     return { translated: 0, attempted: 0, paused: false };
   }
+
+  revalidateHeldTranslations({ articleStore, now, log });
 
   const pending = (articleStore.articles || [])
     .filter((article) => {
@@ -578,6 +609,7 @@ async function runNewsTickLocked({
 
   if (!collected.ok && retryArticles.length === 0) {
     log.warn('News collection failed', { attempts: collected.attempts, error: collected.error });
+    const revalidated = revalidateHeldTranslations({ articleStore, now, log });
     const translation = await translateMissingArticles({
       config,
       articleStore,
@@ -634,7 +666,7 @@ async function runNewsTickLocked({
       existingFeed,
       sourceUsed: existingFeed.articles[0]?.source || null,
       now,
-      storedCount: translation.translated + images.updated,
+      storedCount: translation.translated + images.updated + revalidated,
     });
     const deliveryGuard = await recheckLivePriority({ ...guardArgs, stage: 'delivery' });
     if (!deliveryGuard.allowed) {
@@ -783,6 +815,7 @@ async function runNewsTickLocked({
 
   persistCompletedArticles(articleStore, stored, now);
 
+  const revalidated = revalidateHeldTranslations({ articleStore, now, log });
   const translation = await translateMissingArticles({
     config,
     articleStore,
@@ -848,7 +881,7 @@ async function runNewsTickLocked({
     existingFeed,
     sourceUsed: collected.source?.id || existingFeed.articles[0]?.source || null,
     now,
-    storedCount: stored.length + translation.translated + images.updated,
+    storedCount: stored.length + translation.translated + images.updated + revalidated,
   });
   const feed = rebuilt.feed;
   const rewritten = rebuilt.rewritten;

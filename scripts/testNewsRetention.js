@@ -209,7 +209,7 @@ async function run() {
   const paused = await runNewsTick({
     config,
     skipGuard: false,
-    now: DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 18 }, { zone: 'Asia/Yangon' }),
+    now: DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 23, minute: 30 }, { zone: 'Asia/Yangon' }),
     osModule: { totalmem: () => 1024 * 1024 * 1024, freemem: () => 400 * 1024 * 1024 },
     httpGet: async () => ({ data: { ok: true, running: false, memoryMb: 80 } }),
     githubHttp: github.http,

@@ -28,7 +28,10 @@
       throw new Error(data.error || 'Unauthorized');
     }
     if (!res.ok || data.ok === false) {
-      throw new Error(data.error || data.reason || `Request failed (${res.status})`);
+      const err = new Error(data.error || data.reason || `Request failed (${res.status})`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -723,7 +726,7 @@
     const prefix = saved ? 'Match URL saved · ' : '';
     if (extraction?.queued) return 'Match URL saved — extract queued behind the scraper';
     if (extraction?.skipped && extraction.reason === 'before_lead') {
-      return `${prefix}m3u8 search runs from 30 minutes before kickoff until 30 minutes after`;
+      return `${prefix}m3u8 search runs from 45 minutes before kickoff until 30 minutes after`;
     }
     if (extraction?.skipped && extraction.reason === 'ended') {
       return `${prefix}m3u8 search stopped 30 minutes after kickoff`;
@@ -885,7 +888,7 @@
                 <span class="muted">${mainLivePageUrls(m).length} saved</span>
               </div>
               <div class="ml-url-box"></div>
-              <div><button type="button" class="secondary" data-act="save-match-url" title="Save page URLs. m3u8 search runs from 30 minutes before kickoff until 30 minutes after">Save URLs</button></div>
+              <div><button type="button" class="secondary" data-act="save-match-url" title="Save page URLs. m3u8 search runs from 45 minutes before kickoff until 30 minutes after">Save URLs</button></div>
             </div>
             <div class="ml-block">
               <div class="ml-block-head">
@@ -1514,7 +1517,7 @@
           if (result?.extractionQueued) {
             toast('Match URL saved · extracting m3u8 from this page');
           } else if (result?.extractionEligible === false) {
-            toast('Match URL saved · m3u8 extract waits until −30 min');
+            toast(`Match URL saved · m3u8 extract waits until −${result?.extractLeadMinutes || 45} min`);
           } else {
             toast('Match URL saved');
           }
@@ -1932,6 +1935,73 @@
     });
   }
 
+  function openNewsNotificationDialog(article) {
+    const existing = document.getElementById('news-notify-modal');
+    if (existing) existing.remove();
+    const overlay = document.createElement('div');
+    overlay.id = 'news-notify-modal';
+    overlay.className = 'modal-wrap';
+    const duplicateWarning = article.autoSent || article.manualSent
+      ? `<p class="error">This article already has a notification. Auto: ${esc(article.autoStatus)}. Manual: ${esc(article.manualStatus)}. Confirm before sending again.</p>
+         <label><input id="news-notify-confirm-dup" type="checkbox" /> I confirm sending another notification for this article</label>`
+      : '';
+    overlay.innerHTML = `
+      <form id="news-notify-form" class="login-card">
+        <h2>Send Notification</h2>
+        <p class="muted">Published article ${esc(article.id)}</p>
+        ${duplicateWarning}
+        <label>Title<input name="title" maxlength="120" value="${esc(article.defaultTitle || article.title || '')}" required /></label>
+        <label>Message<textarea name="message" rows="4" maxlength="180" required>${esc(article.defaultMessage || article.summary || '')}</textarea></label>
+        <button type="submit" id="news-notify-send">Send Notification</button>
+        <button type="button" id="news-notify-cancel" class="ghost">Cancel</button>
+        <p id="news-notify-error" class="error"></p>
+      </form>`;
+    document.body.appendChild(overlay);
+
+    const close = () => overlay.remove();
+    overlay.querySelector('#news-notify-cancel').addEventListener('click', close);
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) close();
+    });
+
+    overlay.querySelector('#news-notify-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const sendBtn = overlay.querySelector('#news-notify-send');
+      const errorEl = overlay.querySelector('#news-notify-error');
+      const confirmDup = overlay.querySelector('#news-notify-confirm-dup');
+      if ((article.autoSent || article.manualSent) && !confirmDup?.checked) {
+        errorEl.textContent = 'Confirm the duplicate warning before sending.';
+        return;
+      }
+      if (!window.confirm('Send this news notification now?')) return;
+      const fd = new FormData(event.target);
+      sendBtn.disabled = true;
+      sendBtn.textContent = 'Sending…';
+      errorEl.textContent = '';
+      const idempotencyKey = overlay.dataset.idempotencyKey || (overlay.dataset.idempotencyKey = crypto.randomUUID());
+      try {
+        await api(`/news/${encodeURIComponent(article.id)}/notify`, {
+          method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify({
+            title: fd.get('title'),
+            message: fd.get('message'),
+            confirmDuplicate: Boolean(article.autoSent || article.manualSent),
+            idempotencyKey,
+          }),
+        });
+        toast('News notification sent');
+        close();
+        renderNews();
+      } catch (err) {
+        errorEl.textContent = err.message;
+        toast(err.message, 'error');
+        sendBtn.disabled = false;
+        sendBtn.textContent = 'Send Notification';
+      }
+    });
+  }
+
   async function renderNews() {
     setTitle('News');
     const data = await api('/news');
@@ -1939,6 +2009,8 @@
     const feed = data.feed || {};
     const collected = data.collected || [];
     const manuals = data.manual || [];
+    const published = data.published || [];
+    const notificationHistory = data.notificationHistory || [];
     const openaiLabel = openai.usable
       ? 'OpenAI rewrite is available'
       : openai.configured
@@ -1956,6 +2028,48 @@
           ${card('Source', feed.sourceUsed || '—')}
         </div>
         <p class="muted">Last local publish: ${esc(feed.generatedAt || 'never')}</p>
+      </div>
+      <div class="panel">
+        <h3>Published news notifications</h3>
+        <p class="muted">Automatic Breaking News alerts stay on their own path. Use Send Notification to push any published article, including standard news.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Published</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+              ${published.map((article) => `
+                <tr>
+                  <td>
+                    <strong>${esc(article.title)}</strong>
+                    <div class="muted">${esc(article.sourceName || '')} · ${esc(article.category || 'standard')} · ${esc(article.publishedAt || '')}</div>
+                    <div class="muted">${esc(article.summary || '')}</div>
+                  </td>
+                  <td>
+                    <div>Auto: ${esc(article.autoStatus || 'Not Sent')}</div>
+                    <div>Manual: ${esc(article.manualStatus || 'Not Sent')}</div>
+                  </td>
+                  <td><button class="secondary" data-send-news="${esc(article.id)}">Send Notification</button></td>
+                </tr>`).join('') || '<tr><td colspan="3" class="muted">No published news yet</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>News notification history</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Type</th><th>News</th><th>Title</th><th>Status</th></tr></thead>
+            <tbody>
+              ${notificationHistory.map((item) => `
+                <tr>
+                  <td class="muted">${esc(item.sentAt || '')}</td>
+                  <td>${esc(item.notificationType || '')}</td>
+                  <td class="muted">${esc(item.newsId || '')}</td>
+                  <td>${esc(item.title || '')}<div class="muted">${esc(item.message || '')}</div></td>
+                  <td>${item.status === 'success' ? 'success' : esc(item.errorMessage || item.status || 'failed')}</td>
+                </tr>`).join('') || '<tr><td colspan="5" class="muted">No news notifications yet</td></tr>'}
+            </tbody>
+          </table>
+        </div>
       </div>
       <div class="panel">
         <h3>Add manual news</h3>
@@ -2088,6 +2202,14 @@
         } catch (err) {
           toast(err.message, 'error');
         }
+      });
+    });
+
+    pageEl.querySelectorAll('[data-send-news]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const article = published.find((item) => item.id === btn.dataset.sendNews);
+        if (!article) return toast('Published news article not found', 'error');
+        openNewsNotificationDialog(article);
       });
     });
 

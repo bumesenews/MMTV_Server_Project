@@ -30,12 +30,12 @@ function hasRepeatedSentences(text) {
 }
 
 function hasUnclosedQuotes(text) {
-  const value = String(text || '');
+  const value = String(text || '')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'");
   const straight = (value.match(/"/g) || []).length;
   if (straight % 2 === 1) return true;
-  const open = (value.match(/[“]/g) || []).length;
-  const close = (value.match(/[”]/g) || []).length;
-  return open !== close;
+  return false;
 }
 
 function myanmarTokens(text) {
@@ -79,10 +79,14 @@ function translationQuality(article, summary) {
   if (myanmarText && hasDuplicatedPhrase(myanmarText)) errors.push('duplicated_phrases');
   if (myanmarText && hasUnclosedQuotes(myanmarText)) errors.push('unclosed_quotation_marks');
   if (myanmarText && FOREIGN_SCRIPT.test(myanmarText)) errors.push('unexpected_foreign_fragment');
-  if (myanmarText && hasEnglishFiller(myanmarText)) review.push('english_filler');
+  if (myanmarText && hasEnglishFiller(myanmarText, sourceText)) review.push('english_filler');
 
   if (status === 'ok' && myanmarText) {
-    const sourceFacts = extractFactNumbers(sourceText);
+    const headlineText = [
+      article?.originalTitle || article?.title || '',
+      article?.originalSummary || article?.summary || '',
+    ].join('\n');
+    const sourceFacts = extractFactNumbers(headlineText);
     const myanmarFacts = new Set(extractFactNumbers(myanmarText));
     const missingFacts = sourceFacts.filter((fact) => !myanmarFacts.has(fact));
     if (missingFacts.length > 0) errors.push('suspicious_numeric_fact');

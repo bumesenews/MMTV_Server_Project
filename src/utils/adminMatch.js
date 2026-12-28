@@ -317,6 +317,8 @@ function applyStickyStoredMatch(fixture, stored) {
       : {};
     if (!Object.keys(nextPages).length && Object.keys(prevPages).length) {
       next.sourcePages = { ...prevPages };
+    } else if (!Object.keys(next.sourcePages || {}).length && hasText(stored.matchUrlSource)) {
+      next.sourcePages = { [String(stored.matchUrlSource).trim().toLowerCase()]: stored.matchUrl };
     }
     if (stored.matchUrlSearch && typeof stored.matchUrlSearch === 'object') {
       next.matchUrlSearch = next.matchUrlSearch && typeof next.matchUrlSearch === 'object'
@@ -474,7 +476,12 @@ function preserveDiscoveredFields(previousDoc, nextDoc) {
   };
   const matches = listAdminEntries(nextDoc).map((m) => {
     const prev = prevById.get(m.matchId);
-    const sticky = prev ? applyStickyStoredMatch(m, prev) : m;
+    let sticky = prev ? applyStickyStoredMatch(m, prev) : m;
+    const prevManualUrl = String(prev?.adminManual?.matchUrl || '').trim();
+    const keptManualUrl = String(sticky?.matchUrl || sticky?.adminManual?.matchUrl || '').trim();
+    if (prevManualUrl && !sticky.adminManual && (!keptManualUrl || keptManualUrl === prevManualUrl)) {
+      sticky = { ...sticky, adminManual: { ...prev.adminManual } };
+    }
     const locked = manualStatuses[sticky.matchId];
     if (!locked?.status) return sticky;
     return {
@@ -509,6 +516,19 @@ function extractOverrideEntry(stored) {
       source: manual.source || stored.matchUrlSource || stored.source,
       matchUrl: manual.matchUrl,
       streamUrl: manual.streamUrl,
+      quality: stored.quality,
+      headers: stored.streamHeaders || stored.headers,
+    });
+  }
+  const manualSource = Object.entries(stored.matchUrlSearch?.sources || {}).find(
+    ([, row]) => row?.manual && String(row.matchUrl || '').trim() && !row.broken
+  );
+  if (manualSource) {
+    return normalizeAdminEntry({
+      matchId: stored.matchId,
+      source: manualSource[0],
+      matchUrl: manualSource[1].matchUrl,
+      streamUrl: stored.adminManual?.streamUrl || '',
       quality: stored.quality,
       headers: stored.streamHeaders || stored.headers,
     });

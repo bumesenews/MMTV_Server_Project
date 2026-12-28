@@ -50,7 +50,7 @@ assert('Highlights 05:00 and 08:00', DEFAULT_CRONS.HIGHLIGHT_CRON === '0 5,8 * *
 assert('Highlight playback 07:40, 13:10, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '40 7 * * *;10 13 * * *;0 16 * * *');
 assert('Results 06:00 and 10:00', DEFAULT_CRONS.RESULTS_CRON === '0 6,10 * * *');
 assert('Tips cron removed', DEFAULT_CRONS.TIPS_CRON == null);
-assert('News 06:40, 09:40, 12:40, 15:40', DEFAULT_CRONS.NEWS_CRON === '40 6,9,12,15 * * *');
+assert('News 06:40, 12:40, 18:40', DEFAULT_CRONS.NEWS_CRON === '40 6,12,18 * * *');
 assert('Timezone Asia/Yangon', ZONE === 'Asia/Yangon');
 
 console.log('\n=== Phase 3: peak window 17:00–03:00 ===');

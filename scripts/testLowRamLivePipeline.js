@@ -316,7 +316,7 @@ async function main() {
     assert('Flutter match keeps stream list', Array.isArray(row?.streams));
     assert('Flutter stream keeps source name', row?.streams?.[0]?.source === 'cakhia');
     assert('Flutter stream keeps a playback URL field', Boolean(row?.streams?.[0]?.url));
-    assert('News cron unchanged', DEFAULT_CRONS.NEWS_CRON === '40 6,9,12,15 * * *');
+    assert('News cron unchanged', DEFAULT_CRONS.NEWS_CRON === '40 6,12,18 * * *');
     assert('Results cron unchanged', DEFAULT_CRONS.RESULTS_CRON === '0 6,10 * * *');
     assert('Highlights cron unchanged', DEFAULT_CRONS.HIGHLIGHT_CRON === '0 5,8 * * *');
     assert(

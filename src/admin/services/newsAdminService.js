@@ -4,6 +4,13 @@ const { loadNewsConfig } = require('../../news/config');
 const { ArticleStore } = require('../../news/articleStore');
 const { publishLocalNews } = require('../../news/newsPublisher');
 const { readJsonResult } = require('../../news/duplicateStore');
+const { NotificationHistoryStore } = require('../../news/notificationHistory');
+const {
+  notificationTitle,
+  notificationBody,
+  sendManualPush,
+} = require('../../news/fcmNewsPublisher');
+
 const {
   isManualArticle,
   loadManualStore,
@@ -17,6 +24,10 @@ const {
   mergeNewsArticles,
   resolveSourceUsed,
 } = require('../../news/manualNews');
+
+const TITLE_MAX = 120;
+const MESSAGE_MAX = 180;
+const inFlightManualSends = new Map();
 
 class NewsAdminService {
   constructor(env = process.env) {
@@ -110,6 +121,8 @@ class NewsAdminService {
         generatedAt: feed?.generatedAt || null,
         articles: Array.isArray(feed?.articles) ? feed.articles : [],
       },
+      published: this.publishedNotificationRows(config, feed),
+      notificationHistory: this.readNotificationHistory(config, 50),
       collected: collectedWithTranslations.map((article) => ({
         id: article.id,
         title: article.originalTitle || article.title,
@@ -191,6 +204,189 @@ class NewsAdminService {
     });
     const feed = this.republish();
     return { id, translation: overlay, feed };
+  }
+
+  readNotificationHistory(config, limit = 50) {
+    const store = new NotificationHistoryStore(config.notificationHistoryPath);
+    if (store.corrupt) return [];
+    return store.list(limit);
+  }
+
+  publishedNotificationRows(config, feed) {
+    const articles = Array.isArray(feed?.articles) ? feed.articles : [];
+    const deliveryResult = readJsonResult(config.deliveryPath);
+    const deliveryArticles =
+      deliveryResult.status === 'ok' && deliveryResult.data?.push?.articles
+        ? deliveryResult.data.push.articles
+        : {};
+    const history = new NotificationHistoryStore(config.notificationHistoryPath);
+    return articles.map((article) => {
+      const historyStatus = history.corrupt
+        ? { autoSent: false, manualSent: false, auto: 'Not Sent', manual: 'Not Sent' }
+        : history.statusesFor(article.id);
+      const autoSent = Boolean(deliveryArticles[article.id]?.sentAt) || historyStatus.autoSent;
+      const manualSent = historyStatus.manualSent;
+      return {
+        id: article.id,
+        title: article.myanmarTitle || article.title || article.originalTitle || '',
+        summary: article.myanmarSummary || article.summary || article.originalSummary || '',
+        category: article.category || 'standard',
+        publishedAt: article.publishedAt || null,
+        sourceName: article.sourceName || article.attribution || '',
+        defaultTitle: notificationTitle(article),
+        defaultMessage: notificationBody(article),
+        autoStatus: autoSent ? 'Sent' : 'Not Sent',
+        manualStatus: manualSent ? 'Sent' : 'Not Sent',
+        autoSent,
+        manualSent,
+      };
+    });
+  }
+
+  findPublishedArticle(config, newsId) {
+    const feedResult = readJsonResult(config.newsPath);
+    if (feedResult.status === 'corrupt') {
+      throw new Error(`news.json is corrupt: ${feedResult.error}`);
+    }
+    const articles =
+      feedResult.status === 'ok' && Array.isArray(feedResult.data?.articles) ? feedResult.data.articles : [];
+    return articles.find((article) => article.id === newsId) || null;
+  }
+
+  validateManualNotificationInput({ newsId, title, message }) {
+    const id = String(newsId || '').trim();
+    if (!id) throw new Error('News ID is required');
+    const safeTitle = String(title || '').trim();
+    const safeMessage = String(message || '').trim();
+    if (!safeTitle) throw new Error('Notification title is required');
+    if (!safeMessage) throw new Error('Notification message is required');
+    if (safeTitle.length > TITLE_MAX) throw new Error(`Notification title must be ${TITLE_MAX} characters or fewer`);
+    if (safeMessage.length > MESSAGE_MAX) {
+      throw new Error(`Notification message must be ${MESSAGE_MAX} characters or fewer`);
+    }
+    return { newsId: id, title: safeTitle, message: safeMessage };
+  }
+
+  async sendManualNotification(input = {}, { actor, messaging, log } = {}) {
+    const config = this.config();
+    const history = new NotificationHistoryStore(config.notificationHistoryPath);
+    if (history.corrupt) {
+      throw new Error(`notification-history.json is corrupt: ${history.corruptError}`);
+    }
+
+    const idempotencyKey = String(input.idempotencyKey || '').trim() || null;
+    if (idempotencyKey) {
+      const previous = history.findIdempotency(idempotencyKey);
+      if (previous?.status === 'success') {
+        const existing = history.list(500).find((item) => item.notificationId === previous.notificationId);
+        return {
+          ok: true,
+          duplicate: true,
+          idempotent: true,
+          notification: existing || previous,
+        };
+      }
+      if (inFlightManualSends.has(`key:${idempotencyKey}`)) {
+        return inFlightManualSends.get(`key:${idempotencyKey}`);
+      }
+    }
+
+    const newsId = String(input.newsId || '').trim();
+    if (!newsId) throw new Error('News ID is required');
+    const article = this.findPublishedArticle(config, newsId);
+    if (!article) throw new Error('Published news article not found');
+
+    const validated = this.validateManualNotificationInput({
+      newsId,
+      title: input.title == null || String(input.title).trim() === '' ? notificationTitle(article) : input.title,
+      message:
+        input.message == null || String(input.message).trim() === '' ? notificationBody(article) : input.message,
+    });
+
+    const deliveryResult = readJsonResult(config.deliveryPath);
+    const autoSent =
+      Boolean(deliveryResult.status === 'ok' && deliveryResult.data?.push?.articles?.[validated.newsId]?.sentAt) ||
+      history.statusesFor(validated.newsId).autoSent;
+    const manualSent = history.statusesFor(validated.newsId).manualSent;
+    if ((autoSent || manualSent) && input.confirmDuplicate !== true) {
+      const err = new Error(
+        autoSent
+          ? 'This article already received an automatic notification. Confirm to send a manual notification.'
+          : 'This article already received a manual notification. Confirm to send again.'
+      );
+      err.status = 409;
+      err.needsConfirmation = true;
+      err.autoSent = autoSent;
+      err.manualSent = manualSent;
+      throw err;
+    }
+
+    const newsLockKey = `news:${validated.newsId}`;
+    if (inFlightManualSends.has(newsLockKey)) {
+      const err = new Error('A notification for this article is already being sent');
+      err.status = 409;
+      throw err;
+    }
+
+    const sendPromise = this.performManualSend({
+      config,
+      history,
+      article,
+      validated,
+      actor,
+      messaging,
+      log,
+      idempotencyKey,
+    });
+    inFlightManualSends.set(newsLockKey, sendPromise);
+    if (idempotencyKey) inFlightManualSends.set(`key:${idempotencyKey}`, sendPromise);
+    try {
+      return await sendPromise;
+    } finally {
+      inFlightManualSends.delete(newsLockKey);
+      if (idempotencyKey) inFlightManualSends.delete(`key:${idempotencyKey}`);
+    }
+  }
+
+  async performManualSend({ config, history, article, validated, actor, messaging, log, idempotencyKey }) {
+    const result = await sendManualPush({
+      article,
+      config,
+      messaging,
+      title: validated.title,
+      message: validated.message,
+      log,
+    });
+    const record = history.append(
+      {
+        newsId: validated.newsId,
+        notificationType: 'manual',
+        title: validated.title,
+        message: validated.message,
+        sentBy: actor || null,
+        status: result.ok ? 'success' : 'failed',
+        errorMessage: result.ok ? null : result.error || result.reason || 'push_send_failed',
+        messageId: result.messageId || null,
+      },
+      { idempotencyKey: result.ok ? idempotencyKey : null }
+    );
+    if (!result.ok) {
+      const err = new Error(result.error || result.reason || 'Manual news notification failed');
+      err.status = result.skipped ? 400 : 502;
+      err.notification = record;
+      throw err;
+    }
+    return {
+      ok: true,
+      duplicate: false,
+      idempotent: false,
+      notification: record,
+      payload: {
+        type: result.payload.data.type,
+        articleId: result.payload.data.articleId,
+        newsId: result.payload.data.newsId,
+      },
+    };
   }
 
   clearTranslation(id) {

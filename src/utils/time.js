@@ -213,8 +213,8 @@ function resolveAnyMatchUrlSlot(kickoff, nowSec = nowUtcUnixSeconds()) {
 }
 
 /**
- * Resolve the m3u8 extract slot: −30 / −20 / −10 / −5, then through kickoff+30.
- * Returns null before −30m and once 30 minutes after kickoff have passed.
+ * Resolve the m3u8 extract slot: −45 / −30 / −20 / −10 / −5, then through kickoff+30.
+ * Returns null before −45m and once 30 minutes after kickoff have passed.
  */
 function resolveStreamSearchSlot(kickoff, nowSec = nowUtcUnixSeconds()) {
   const mins = minutesUntilKickoff(kickoff, nowSec);
@@ -249,7 +249,7 @@ function getCheckIntervalMinutes(kickoff, status, nowSec = nowUtcUnixSeconds()) 
     return null;
   }
 
-  // Inside Match URL (−90..kickoff) / stream-search window (−30..+30)
+  // Inside Match URL (−90..kickoff) / stream-search window (−45..+30)
   if (mins <= MATCH_URL_LEAD_MIN) return STREAM_SEARCH_INTERVAL_MINUTES;
 
   // Far from kickoff
@@ -278,7 +278,7 @@ function resolveFixtureStatus(kickoff, nowSec = nowUtcUnixSeconds()) {
 }
 
 /**
- * m3u8 extraction window: kickoff−30 minutes through kickoff+30 minutes.
+ * m3u8 extraction window: kickoff−45 minutes through kickoff+30 minutes.
  * forceStreamCheck / Admin Match URL must not extract outside this gate.
  */
 function isStreamExtractEligible(kickoff, nowSec = nowUtcUnixSeconds()) {

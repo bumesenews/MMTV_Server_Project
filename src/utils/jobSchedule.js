@@ -40,7 +40,8 @@ const DEFAULT_CRONS = Object.freeze({
   HIGHLIGHT_PLAYBACK_CRON: '40 7 * * *;10 13 * * *;0 16 * * *',
   // News runs inside football-streaming, same as Results/Highlights.
   // :40 stays off the Matches */5 ticks and off the Results hours.
-  NEWS_CRON: '40 6,9,12,15 * * *',
+  // One morning, one midday, and one evening run, Asia/Yangon.
+  NEWS_CRON: '40 6,12,18 * * *',
 });
 
 /**

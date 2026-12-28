@@ -1026,7 +1026,7 @@ function createAdminRouter(ctx) {
       const minsUntilKickoff = minutesUntilKickoff(match?.kickoff);
       const extractionEligible = isStreamExtractEligible(match?.kickoff);
       // Save + CONFIRMED on the chosen site. Other websites are not searched.
-      // m3u8 extract still waits until −30. forceStreamCheck cannot bypass that gate.
+      // m3u8 extract opens this saved page from −45 until +30. forceStreamCheck cannot bypass that gate.
       let extractionQueued = false;
       let extractionResult = null;
       if (extractionEligible) {
@@ -1868,6 +1868,55 @@ function createAdminRouter(ctx) {
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.get('/news/notifications/history', auth, (req, res) => {
+    try {
+      const config = ctx.news.config();
+      res.json({
+        ok: true,
+        history: ctx.news.readNotificationHistory(config, Number(req.query.limit) || 50),
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.post('/news/:id/notify', auth, editor, async (req, res) => {
+    try {
+      const result = await ctx.news.sendManualNotification(
+        {
+          ...(req.body || {}),
+          newsId: req.params.id,
+          idempotencyKey: req.body?.idempotencyKey || req.headers['idempotency-key'] || null,
+        },
+        {
+          actor: req.admin.sub || req.admin.username,
+          messaging: ctx.notifications?.messaging || null,
+        }
+      );
+      ctx.logService.add({
+        category: 'admin',
+        action: 'news_manual_notification',
+        message: `Manual news notification ${result.notification?.newsId || req.params.id}`,
+        actor: req.admin.username,
+        meta: {
+          newsId: req.params.id,
+          notificationId: result.notification?.notificationId || null,
+          idempotent: Boolean(result.idempotent),
+        },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(err.status || 400).json({
+        ok: false,
+        error: err.message,
+        needsConfirmation: Boolean(err.needsConfirmation),
+        autoSent: Boolean(err.autoSent),
+        manualSent: Boolean(err.manualSent),
+        notification: err.notification || null,
+      });
     }
   });
 

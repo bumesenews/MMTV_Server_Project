@@ -147,7 +147,7 @@ async function main() {
     assert('prior valid stream not erased', next.streams.length === 1);
   }
 
-  console.log('\n=== Case 5: Admin URL before −30 → no extract; at −30 Axios first ===');
+  console.log('\n=== Case 5: Admin URL before −45 → no extract; at −45 Axios first ===');
   {
     const eng = new StreamEngine({
       sources: [{ name: 'cakhia', config: {} }],
@@ -168,7 +168,7 @@ async function main() {
       early.matchUrlSearch.sources.cakhia.status === MATCH_URL_STATUS.CONFIRMED
     );
     assert(
-      'extract blocked before −30 (incl. force)',
+      'extract blocked before −45 (incl. force)',
       eng.shouldExtractStreams(early, { force: true }) === false
     );
     assert(
@@ -176,14 +176,14 @@ async function main() {
       isStreamExtractEligible(early.kickoff) === false
     );
 
-    // At −30: gate opens; Axios is still first in extractStreamsAxiosThenPuppeteer
+    // At −45: gate opens; Axios is still first in extractStreamsAxiosThenPuppeteer
     let at30 = {
       ...early,
-      matchId: 'admin-30',
-      kickoff: DateTime.now().setZone('Asia/Yangon').plus({ minutes: 30 }).toISO(),
+      matchId: 'admin-45',
+      kickoff: DateTime.now().setZone('Asia/Yangon').plus({ minutes: 45 }).toISO(),
     };
     assert(
-      'extract eligible at −30',
+      'extract eligible at −45',
       eng.shouldExtractStreams(at30, { force: true }) === true
     );
 

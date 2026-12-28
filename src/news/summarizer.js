@@ -49,6 +49,7 @@ function buildTranslationPrompt(article) {
       'Translate the provided text. Do not invent, speculate, or add background that is absent from the source. ' +
       'Never add facts, names, quotes, numbers, reasons, or future outcomes that are not in the provided text. ' +
       'Preserve player names, team names, scores, dates, statistics, fees, and competition names. ' +
+      'A match minute is မိနစ်, never ရက် or ရက်နေ့. Stepping down or leaving a job is not being sacked. Crowd boos are not applause. ' +
       'Keep proper names unchanged unless a safe established Myanmar spelling already exists. ' +
       `${glossaryPromptText()} ` +
       'Use natural Myanmar football wording. Avoid duplicated sentences and generic filler. ' +

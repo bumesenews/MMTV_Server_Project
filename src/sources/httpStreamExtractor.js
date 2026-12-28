@@ -925,6 +925,7 @@ async function extractStreamsAxiosThenPuppeteer({
               matchPageUrl: liveMatchUrl,
               browserManager: browser,
               capturePlaybackHeaders,
+              nameFirst,
             });
             // Playlist Cookie often arrives on requestWillBeSentExtraInfo
             // just after the extractor returns.

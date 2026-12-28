@@ -456,8 +456,8 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
   assert('Highlight playback 07:40, 13:10, 16:00', DEFAULT_CRONS.HIGHLIGHT_PLAYBACK_CRON === '40 7 * * *;10 13 * * *;0 16 * * *');
   assert('Results 06:00 and 10:00', DEFAULT_CRONS.RESULTS_CRON === '0 6,10 * * *');
   assert('Tips cron removed', DEFAULT_CRONS.TIPS_CRON == null);
-  assert('News 06:40, 09:40, 12:40, 15:40', DEFAULT_CRONS.NEWS_CRON === '40 6,9,12,15 * * *');
-  assert('STREAM_EXTRACT_LEAD_MIN 30', STREAM_EXTRACT_LEAD_MIN === 30);
+  assert('News 06:40, 12:40, 18:40', DEFAULT_CRONS.NEWS_CRON === '40 6,12,18 * * *');
+  assert('STREAM_EXTRACT_LEAD_MIN 45', STREAM_EXTRACT_LEAD_MIN === 45);
   {
     const k = Math.floor(Date.now() / 1000);
     assert('Match URL −90', resolveMatchUrlSearchSlot(k, k - 90 * 60)?.id === 't90');
@@ -466,6 +466,7 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
     assert('Match URL −50', resolveMatchUrlSearchSlot(k, k - 50 * 60)?.id === 't50');
     assert('Match URL −40', resolveMatchUrlSearchSlot(k, k - 40 * 60)?.id === 't40');
     assert('Match URL −30', resolveMatchUrlSearchSlot(k, k - 30 * 60)?.id === 't30');
+    assert('m3u8 −45', resolveStreamSearchSlot(k, k - 45 * 60)?.id === 't45');
     assert('m3u8 −30', resolveStreamSearchSlot(k, k - 30 * 60)?.id === 't30');
     assert('m3u8 −20', resolveStreamSearchSlot(k, k - 20 * 60)?.id === 't20');
     assert('m3u8 −10', resolveStreamSearchSlot(k, k - 10 * 60)?.id === 't10');
@@ -475,7 +476,7 @@ console.log('\n=== Phase 4: discoverAll source isolation ===');
       isStreamExtractEligible(k, k - 60 * 60) === false
     );
     assert(
-      'force cannot bypass −30 (eligibility)',
+      'force cannot bypass −45 (eligibility)',
       isStreamExtractEligible(k, k - 60 * 60) === false
     );
     assert(

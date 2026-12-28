@@ -49,6 +49,28 @@ const ESPN_XML = `<?xml version="1.0" encoding="UTF-8"?>
 </item>
 </channel></rss>`;
 
+const ESPN_THREE_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<item>
+  <title><![CDATA[Ronaldo scores 992nd career goal as Al Nassr win Saudi Super Cup]]></title>
+  <description><![CDATA[Cristiano Ronaldo scored a second-half penalty as Al Nassr beat Al Ahli 3-1.]]></description>
+  <link><![CDATA[https://www.espn.com/soccer/story/_/id/50867848/cristiano-ronaldo-992nd-goal-al-nassr-saudi-super-cup]]></link>
+  <pubDate>Wed, 23 Dec 2026 20:57:41 EST</pubDate>
+</item>
+<item>
+  <title><![CDATA[Breaking: Club confirms emergency coaching change]]></title>
+  <description><![CDATA[The club confirmed the change on Wednesday.]]></description>
+  <link><![CDATA[https://www.espn.com/soccer/story/_/id/1/breaking-coaching-change]]></link>
+  <pubDate>Wed, 23 Dec 2026 21:00:00 EST</pubDate>
+</item>
+<item>
+  <title><![CDATA[Liverpool hold on for narrow league win]]></title>
+  <description><![CDATA[Liverpool won 1-0 after a late defensive stand.]]></description>
+  <link><![CDATA[https://www.espn.com/soccer/story/_/id/2/liverpool-narrow-league-win]]></link>
+  <pubDate>Wed, 23 Dec 2026 21:10:00 EST</pubDate>
+</item>
+</channel></rss>`;
+
 const BBC_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>
 <item>
@@ -74,7 +96,7 @@ function testConfig(dir) {
   return loadNewsConfig({
     NEWS_DATA_DIR: dir,
     NEWS_HTTP_TIMEOUT_MS: '15000',
-    NEWS_MAX_ARTICLES_PER_RUN: '3',
+    NEWS_MAX_ARTICLES_PER_RUN: '2',
     NEWS_AI_REWRITE_ENABLED: 'false',
     NEWS_TELEGRAM_ENABLED: 'false',
     NEWS_GITHUB_ENABLED: 'false',
@@ -227,17 +249,21 @@ async function run() {
 
   console.log('Resource guard');
   const config = testConfig(dir);
-  const peak = DateTime.fromObject({ year: 2026, month: 12, day: 23, hour: 18 }, { zone: 'Asia/Yangon' });
+  const peak = DateTime.fromObject({ year: 2026, month: 12, day: 23, hour: 23, minute: 30 }, { zone: 'Asia/Yangon' });
   const morning = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 9 }, { zone: 'Asia/Yangon' });
+  const evening = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 18, minute: 40 }, { zone: 'Asia/Yangon' });
   const beforeWindow = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 5 }, { zone: 'Asia/Yangon' });
   const windowStart = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 6 }, { zone: 'Asia/Yangon' });
-  const windowEnd = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 16 }, { zone: 'Asia/Yangon' });
-  assert('peak window includes 18:00 Yangon', isPeakHour(peak, config) === true);
+  const windowEnd = DateTime.fromObject({ year: 2026, month: 12, day: 24, hour: 23 }, { zone: 'Asia/Yangon' });
+  assert('peak window includes 23:30 Yangon', isPeakHour(peak, config) === true);
   assert('morning window is outside peak', isPeakHour(morning, config) === false);
+  assert('evening news slot is outside peak', isPeakHour(evening, config) === false);
   assert('05:00 Yangon is outside the News work window', isPeakHour(beforeWindow, config) === true);
   assert('06:00 Yangon starts the News work window', isPeakHour(windowStart, config) === false);
-  assert('16:00 Yangon ends the News work window', isPeakHour(windowEnd, config) === true);
-  assert('News cron stays inside 06:00-16:00 Yangon', config.cron === '40 6,9,12,15 * * *');
+  assert('23:00 Yangon ends the News work window', isPeakHour(windowEnd, config) === true);
+  assert('News cron runs once morning, midday, and evening', config.cron === '40 6,12,18 * * *');
+  assert('News handles two articles per run', loadNewsConfig({}).maxArticlesPerRun === 2);
+  assert('News translates two articles per run', loadNewsConfig({}).maxTranslationsPerRun === 2);
   assert('live matches pause news', liveJobsBusy({ running: true }).busy === true);
   assert('highlight playback pause news', liveJobsBusy({ locks: { highlightPlayback: { active: true } } }).busy === true);
 
@@ -288,6 +314,23 @@ async function run() {
     httpGet: async () => ({ status: 200, data: ESPN_XML }),
   });
   assert('second tick does not republish duplicates', second.stored === 0);
+
+  const capDir = tempDir();
+  const capConfig = testConfig(capDir);
+  const capTick = await runNewsTick({
+    config: capConfig,
+    skipGuard: true,
+    now: tickNow,
+    httpGet: async (url) => {
+      if (String(url).includes('espn.com')) return { status: 200, data: ESPN_THREE_XML };
+      throw new Error(`unexpected url ${url}`);
+    },
+  });
+  assert(
+    'tick processes only two news items',
+    capTick.ok && capTick.processed === 2 && capTick.stored === 2,
+    JSON.stringify({ stored: capTick.stored, processed: capTick.processed })
+  );
 
   console.log('Forbidden imports');
   const newsDir = path.join(__dirname, '..', 'src', 'news');

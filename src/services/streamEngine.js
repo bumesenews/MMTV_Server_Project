@@ -39,6 +39,8 @@ const {
   MAX_POST_KICKOFF_ATTEMPTS,
   extractJobKey,
   isValidatedStream,
+  matchHasPlayableStream,
+  keepFirstPlayableStream,
   isHttp403BlockedStream,
   isKeptAfterValidation,
   sourceHasValidatedStream,
@@ -64,12 +66,13 @@ const { shouldSkipPuppeteerListFallback } = require('./multiMatchScraper');
  *
  * Kickoff-relative search slots (no fixed daily times):
  *  Match URL: −60 / −45 / −30 (max 3 per source)
- *  Stream extract: −30 / −20 / −10 / −5 / kickoff / +5 / +10
- * Stop all searching at +15m (keep already-found valid streams).
+ *  Stream extract: −45 / −30 / −20 / −10 / −5 / kickoff, then every 5 minutes
+ * Stop all searching at +30m (keep already-found valid streams).
  *
- * Per source: skip once AVAILABLE; permanently FAILED after 3 post-kickoff attempts;
- * extract jobs queued at SCRAPER_CONCURRENCY (default 2).
- * Match-by-match sequential processing; all enabled sources checked.
+ * Per source: skip once the match has one playable stream; permanently FAILED
+ * after post-kickoff attempts; extract jobs queued at SCRAPER_CONCURRENCY.
+ * Match-by-match sequential processing. The first playable stream is saved
+ * and every remaining source for that match is cancelled.
  */
 class StreamEngine {
   constructor({ sources = [], validator, merger, scraperMonitor, onMatchUpdated } = {}) {
@@ -186,10 +189,11 @@ class StreamEngine {
 
   /**
    * Match URL present (Admin/manual or discovery) but no validated m3u8 yet.
-   * Runs from −30 through kickoff+30 — not only after kickoff — so Admin URLs
+   * Runs from −45 through kickoff+30 — not only after kickoff — so Admin URLs
    * added mid-window are not stuck behind shouldCheck / missed slots.
    */
   lateUrlExtractCatchup(fixture) {
+    if (matchHasPlayableStream(fixture)) return false;
     const mins = minutesUntilKickoff(fixture?.kickoff);
     if (mins == null) return false;
     if (mins > STREAM_EXTRACT_LEAD_MIN) return false;
@@ -212,6 +216,7 @@ class StreamEngine {
    * Re-extract while the match is still LIVE.
    */
   incompletePlayerCatchup(fixture) {
+    if (matchHasPlayableStream(fixture)) return false;
     const mins = minutesUntilKickoff(fixture?.kickoff);
     if (mins == null || mins > STREAM_EXTRACT_LEAD_MIN) return false;
     if (mins <= -STREAM_SEARCH_STOP_AFTER_MIN) return false;
@@ -234,6 +239,8 @@ class StreamEngine {
     const names = new Set([
       ...Object.keys(fixture?.matchUrlSearch?.sources || {}),
       ...Object.keys(fixture?.sourcePages || {}),
+      fixture?.adminManual?.source,
+      fixture?.matchUrlSource,
     ]);
     const out = [];
     for (const name of names) {
@@ -252,8 +259,46 @@ class StreamEngine {
     return out;
   }
 
+  /**
+   * A manually entered Cakhia or Socolive page still extracts when that site
+   * is not in the automatic discovery list.
+   */
+  manualSiteExtractSources(fixture) {
+    const loaded = new Set(this.sources.map((source) => source?.name).filter(Boolean));
+    const browser = this.sources.find((source) => source?.browser)?.browser || null;
+    const normalizer = this.sources.find((source) => source?.normalizer)?.normalizer || null;
+    const names = new Set([
+      ...Object.keys(fixture?.matchUrlSearch?.sources || {}),
+      fixture?.adminManual?.source,
+      fixture?.matchUrlSource,
+    ]);
+    const out = [];
+    for (const name of names) {
+      const sourceName = String(name || '')
+        .trim()
+        .toLowerCase();
+      if (!sourceName || loaded.has(sourceName) || isOtherMatchUrlSource(sourceName)) continue;
+      if (sourceName !== 'cakhia' && sourceName !== 'socolive') continue;
+      const state = getSourceMatchUrlState(fixture, sourceName);
+      if (!state.matchUrl || !state.manual) continue;
+      out.push(
+        createOtherMatchPageSource({
+          name: sourceName,
+          matchUrl: state.matchUrl,
+          browser,
+          normalizer,
+        })
+      );
+    }
+    return out;
+  }
+
   sourcesForExtract(fixture) {
-    return [...this.sources, ...this.otherManualExtractSources(fixture)];
+    return [
+      ...this.sources,
+      ...this.otherManualExtractSources(fixture),
+      ...this.manualSiteExtractSources(fixture),
+    ];
   }
 
   catchupSlot() {
@@ -268,14 +313,15 @@ class StreamEngine {
 
   /**
    * Whether this match should deep-extract streams in the current kickoff slot.
-   * force=true may re-run a completed slot, but MUST NOT bypass the −30 lead
+   * force=true may re-run a completed slot, but MUST NOT bypass the −45 lead
    * gate or the kickoff+30 stop (checked before force).
    */
   shouldExtractStreams(fixture, { force = false } = {}) {
     if (fixture?.adminSkipExtract && fixture?.streamUrl) return false;
+    if (matchHasPlayableStream(fixture)) return false;
     const mins = minutesUntilKickoff(fixture.kickoff);
     if (mins == null) return false;
-    // Hard gate: never extract before −30m, even with forceStreamCheck.
+    // Hard gate: never extract before −45m, even with forceStreamCheck.
     if (mins > STREAM_EXTRACT_LEAD_MIN) return false;
     // Hard gate: never extract once 30 minutes after kickoff have passed.
     if (mins <= -STREAM_SEARCH_STOP_AFTER_MIN) return false;
@@ -526,7 +572,7 @@ class StreamEngine {
             }),
             mins
           );
-          // Premature Admin/force runs (before −30) must not throttle the first
+          // Premature Admin/force runs (before −45) must not throttle the first
           // in-window extract via lastCheckByMatch.
           if (mins != null && mins <= STREAM_EXTRACT_LEAD_MIN) {
             this.markChecked(idle.matchId);
@@ -790,6 +836,10 @@ class StreamEngine {
 
     const current = resultsById.get(matchId);
     if (!current) return { skipped: true, reason: 'missing_match' };
+    if (matchHasPlayableStream(current)) {
+      this.extractQueue.cancelMatch(matchId);
+      return { skipped: true, reason: 'already_available' };
+    }
 
     const catchupJob = slot?.id === 'catchup';
     const pastLiveWindow = (() => {
@@ -852,6 +902,7 @@ class StreamEngine {
           if (this.extractQueue.isCancelled(matchId)) {
             return true;
           }
+          if (matchHasPlayableStream(latest)) return true;
           if (catchupJob) {
             const mins = minutesUntilKickoff(latest.kickoff);
             return mins != null && mins <= -STREAM_SEARCH_STOP_AFTER_MIN;
@@ -888,7 +939,13 @@ class StreamEngine {
       );
       streams = this.validator.dedupeAndRank(streams);
       playable = streams.filter((s) => isValidatedStream(s));
-      if (pendingHeld.length) streams = [...streams, ...pendingHeld];
+      if (playable.length) {
+        const kept = keepFirstPlayableStream(playable);
+        playable = kept;
+        streams = kept;
+      } else if (pendingHeld.length) {
+        streams = [...streams, ...pendingHeld];
+      }
       extractionMethod = streams[0]?.extractionMethod || null;
       if (!playable.length) {
         error = streams.some((s) => isHttp403BlockedStream(s))
@@ -957,9 +1014,16 @@ class StreamEngine {
           (stream.headersPending ||
             (isKeptAfterValidation(stream) && !isFlutterPublishableStream(stream, source?.config || {})))
       );
-      const publishable = (streams || []).filter((stream) =>
+      const publishableAll = (streams || []).filter((stream) =>
         isFlutterPublishableStream(stream, source?.config || {})
       );
+      const validatedPublishable = publishableAll.filter((stream) => isValidatedStream(stream));
+      let publishable = [];
+      if (!matchHasPlayableStream(working)) {
+        publishable = validatedPublishable.length
+          ? validatedPublishable.slice(0, 1)
+          : publishableAll.slice(0, 1);
+      }
       const headersPending = pendingStreams.length > 0;
       streamSearch.sources[source.name] = nextSourceStateAfterAttempt({
         previous,
@@ -1029,6 +1093,9 @@ class StreamEngine {
 
       next = this.stampStreamFields(enrichMatchState(next), mins);
       resultsById.set(matchId, next);
+      if (matchHasPlayableStream(next)) {
+        this.extractQueue.cancelMatch(matchId);
+      }
       await this.persistProgress(next);
     });
 

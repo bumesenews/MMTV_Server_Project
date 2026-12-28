@@ -202,6 +202,37 @@ function discoveredMatchUrl(raw) {
   return url || null;
 }
 
+function normalizeMatchUrlSource(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * A Match URL saved on the match itself, used when the per-source search row
+ * was dropped. Admin URLs win. An automatic saved URL is used only for its
+ * own source.
+ */
+function savedMatchUrlForSource(fixture, sourceName) {
+  const source = normalizeMatchUrlSource(sourceName);
+  if (!source || !fixture) return null;
+
+  const adminUrl = String(fixture.adminManual?.matchUrl || '').trim();
+  const adminSource = normalizeMatchUrlSource(
+    fixture.adminManual?.source || fixture.matchUrlSource
+  );
+  if (adminUrl && adminSource === source) {
+    return { url: adminUrl, manual: true };
+  }
+
+  const page = String(fixture.matchUrl || '').trim();
+  const pageSource = normalizeMatchUrlSource(fixture.matchUrlSource);
+  if (!page || pageSource !== source) return null;
+  const adminSaved = String(fixture.adminManual?.matchUrl || '').trim() === page;
+  if (!adminSaved && !isSavedMatchUrlStatus(fixture.matchUrlStatus)) return null;
+  return { url: page, manual: adminSaved || Boolean(fixture.adminManual?.matchUrl) };
+}
+
 /**
  * sourcePages must follow per-source discovery. Keep previously saved pages
  * unless a source explicitly cleared/failed without a URL — never drop all
@@ -239,13 +270,22 @@ function sanitizeSourcePages(fixture) {
 
 function getSourceMatchUrlState(fixture, sourceName) {
   const search = ensureMatchUrlSearch(fixture);
-  const raw = search.sources?.[sourceName] || {};
-  const pageUrl = fixture?.sourcePages?.[sourceName] || null;
+  const source = normalizeMatchUrlSource(sourceName);
+  const raw = search.sources?.[sourceName] || search.sources?.[source] || {};
+  const pageUrl =
+    fixture?.sourcePages?.[sourceName] || fixture?.sourcePages?.[source] || null;
   const discovered = discoveredMatchUrl(raw);
   // Confirmed/search rows must still extract from sourcePages if search.matchUrl is empty.
   const blockedPage =
     raw.status === MATCH_URL_STATUS.NOT_FOUND || isFailedMatchUrlStatus(raw.status);
-  const url = discovered || (blockedPage ? null : pageUrl);
+  const recovered = savedMatchUrlForSource(fixture, source);
+  // A manually entered Match URL is the page to open, even if discovery marked
+  // this source missing or the per-source row was dropped on publish.
+  const url =
+    discovered ||
+    (blockedPage ? null : pageUrl) ||
+    recovered?.url ||
+    null;
   let status = raw.status || null;
   if (!status) {
     status = url ? MATCH_URL_STATUS.FOUND : MATCH_URL_STATUS.PENDING;
@@ -265,6 +305,13 @@ function getSourceMatchUrlState(fixture, sourceName) {
   } else if (status === MATCH_URL_STATUS.CONFIRMED_LEGACY) {
     status = MATCH_URL_STATUS.CONFIRMED;
   }
+  if (url && recovered?.url === url && !isSavedMatchUrlStatus(status)) {
+    status = recovered.manual
+      ? MATCH_URL_STATUS.CONFIRMED
+      : isSavedMatchUrlStatus(fixture?.matchUrlStatus)
+        ? fixture.matchUrlStatus
+        : MATCH_URL_STATUS.FOUND;
+  }
   const attempts = Number(raw.attempts) || 0;
   return {
     matchUrl: url || null,
@@ -274,7 +321,7 @@ function getSourceMatchUrlState(fixture, sourceName) {
     lastAttemptAt: raw.lastAttemptAt || null,
     slotsDone: repairSlotsDone(raw.slotsDone, attempts, Boolean(url)),
     confidence: Number(raw.confidence) || 0,
-    manual: Boolean(raw.manual),
+    manual: Boolean(raw.manual || recovered?.manual),
     broken: Boolean(raw.broken),
     brokenAt: raw.brokenAt || null,
   };
@@ -810,6 +857,7 @@ module.exports = {
   MATCH_URL_MAX_ATTEMPTS,
   ensureMatchUrlSearch,
   getSourceMatchUrlState,
+  savedMatchUrlForSource,
   sourceHasSavedMatchUrl,
   neverSearchedMatchUrl,
   fixtureHasManualMatchUrl,

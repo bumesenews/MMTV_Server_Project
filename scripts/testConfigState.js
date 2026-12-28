@@ -226,8 +226,9 @@ async function run() {
     ).toISO();
     assert('11:00 → no Match URL slot yet, no stream extract', slotAt(kickoff, 9 * 60).matchUrl == null && slotAt(kickoff, 9 * 60).stream == null);
     assert('19:00 → Match URL t60, no stream extract yet', slotAt(kickoff, 60).matchUrl?.id === 't60' && slotAt(kickoff, 60).stream == null);
-    assert('19:15 → Match URL t50, no stream extract yet', slotAt(kickoff, 45).matchUrl?.id === 't50' && slotAt(kickoff, 45).stream == null);
-    assert('19:30 → stream extract from Match URL (t30)', slotAt(kickoff, 30).stream?.id === 't30');
+    assert('19:14 → Match URL t50, no stream extract yet', slotAt(kickoff, 46).matchUrl?.id === 't50' && slotAt(kickoff, 46).stream == null);
+    assert('19:15 → stream extract starts at t45', slotAt(kickoff, 45).matchUrl?.id === 't50' && slotAt(kickoff, 45).stream?.id === 't45');
+    assert('19:30 → stream extract t30', slotAt(kickoff, 30).stream?.id === 't30');
     assert('19:40 → stream extract t20', slotAt(kickoff, 20).stream?.id === 't20');
     assert('19:50 → stream extract t10', slotAt(kickoff, 10).stream?.id === 't10');
     assert('19:55 → stream extract t5', slotAt(kickoff, 5).stream?.id === 't5');
@@ -239,7 +240,8 @@ async function run() {
     assert('20:30 → STOP', slotAt(kickoff, -30).stopped === true && slotAt(kickoff, -30).stream == null);
     assert(
       'stream slots include pre-kickoff extract',
-      STREAM_SEARCH_SLOTS.some((s) => s.id === 't30' && s.postKickoff === false) &&
+      STREAM_SEARCH_SLOTS.some((s) => s.id === 't45' && s.postKickoff === false) &&
+        STREAM_SEARCH_SLOTS.some((s) => s.id === 't30' && s.postKickoff === false) &&
         STREAM_SEARCH_SLOTS.some((s) => s.id === 't0' && s.postKickoff === true)
     );
     assert(
@@ -496,7 +498,7 @@ async function run() {
       },
       { nowSec }
     );
-    assert('inside 30m search window without stream stays PREPARING', searching.status === 'PREPARING_STREAM');
+    assert('inside post-kickoff search window without stream stays PREPARING', searching.status === 'PREPARING_STREAM');
 
     const locked = enrichMatchState(
       {

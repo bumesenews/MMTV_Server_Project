@@ -54,14 +54,14 @@ const page = {
 };
 
 assert.strictEqual(
-  needsMainLiveExtract(page, { nowSec: kickoff - 31 * 60 }),
+  needsMainLiveExtract(page, { nowSec: kickoff - 46 * 60 }),
   false,
-  'no search before kickoff−30'
+  'no search before kickoff−45'
 );
 assert.strictEqual(
-  needsMainLiveExtract(page, { nowSec: kickoff - 30 * 60 }),
+  needsMainLiveExtract(page, { nowSec: kickoff - 45 * 60 }),
   true,
-  'first search at kickoff−30'
+  'first search at kickoff−45'
 );
 assert.strictEqual(
   needsMainLiveExtract(
@@ -145,10 +145,10 @@ assert.strictEqual(
       status: 'LIVE',
       streams: [{ source: 'cakhia', url: 'https://cdn.example/a.m3u8' }],
     },
-    { force: true, nowSec: kickoff - 45 * 60 }
+    { force: true, nowSec: kickoff - 46 * 60 }
   ),
   false,
-  'force still waits for kickoff−30'
+  'force still waits for kickoff−45'
 );
 assert.strictEqual(
   needsMainLiveExtract(
@@ -162,6 +162,61 @@ assert.strictEqual(
   ),
   true,
   'a pasted m3u8 is stored without waiting'
+);
+assert.strictEqual(
+  needsMainLiveExtract(
+    {
+      ...page,
+      matchUrls: [
+        { url: page.matchUrl, source: 'cakhia', status: 'AVAILABLE' },
+        { url: 'https://socolivezbc.tv/truc-tiep/foo', source: 'socolive' },
+      ],
+      streams: [{ source: 'cakhia', url: 'https://cdn.example/a.m3u8' }],
+    },
+    { nowSec: kickoff - 10 * 60 }
+  ),
+  true,
+  'a second admin Match URL still needs its own stream'
+);
+assert.strictEqual(
+  needsMainLiveExtract(
+    {
+      ...page,
+      matchUrls: [
+        { url: page.matchUrl, source: 'cakhia', status: 'AVAILABLE' },
+        { url: 'https://socolivezbc.tv/truc-tiep/foo', source: 'socolive', status: 'AVAILABLE' },
+      ],
+      streams: [
+        { source: 'cakhia', url: 'https://cdn.example/a.m3u8', pageUrl: page.matchUrl },
+        {
+          source: 'socolive',
+          url: 'https://cdn.example/b.m3u8',
+          pageUrl: 'https://socolivezbc.tv/truc-tiep/foo',
+        },
+      ],
+    },
+    { force: true, nowSec: kickoff - 10 * 60 }
+  ),
+  false,
+  'each admin Match URL stops after its own playable stream is saved'
+);
+assert.strictEqual(
+  needsMainLiveExtract(
+    {
+      ...page,
+      streams: [
+        {
+          source: 'cakhia',
+          url: 'https://cdn.example/blocked.m3u8',
+          validation: { ok: false, state: 'HTTP_403' },
+          validationStatus: 'HTTP_403',
+        },
+      ],
+    },
+    { nowSec: kickoff - 10 * 60 }
+  ),
+  true,
+  'HTTP 403 is not playable, so search continues'
 );
 
 // --- MainLive headers include Cookie like matches.json ---

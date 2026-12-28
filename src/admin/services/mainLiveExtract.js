@@ -7,6 +7,7 @@ const {
 } = require('../../utils/streamHeaders');
 const {
   isKeptAfterValidation,
+  keepFirstPlayableStream,
   normalizeValidationReason,
   normalizeExtractError,
 } = require('../../utils/streamExtractPolicy');
@@ -127,6 +128,7 @@ async function extractMainLiveStreams({ pipeline, matchUrl, sourceName, savedStr
     streams = await source.extractStreams(url, {
       validateStreams,
       capturePlaybackHeaders: true,
+      nameFirst: true,
       savedStreams: savedStreamsForPage(savedStreams, url),
     });
     if (
@@ -173,15 +175,17 @@ async function extractMainLiveStreams({ pipeline, matchUrl, sourceName, savedStr
     };
   }
 
-  const mapped = streams
-    .map((s) =>
-      mapExtractedStream(s, {
-        sourceName: source.name,
-        matchUrl: url,
-        sourceConfig: source.config || {},
-      })
-    )
-    .filter((stream) => isFlutterPublishableStream(stream, source.config || {}));
+  const mapped = keepFirstPlayableStream(
+    streams
+      .map((s) =>
+        mapExtractedStream(s, {
+          sourceName: source.name,
+          matchUrl: url,
+          sourceConfig: source.config || {},
+        })
+      )
+      .filter((stream) => isFlutterPublishableStream(stream, source.config || {}))
+  );
 
   return {
     ok: mapped.length > 0,

@@ -117,6 +117,79 @@ function isPushEligible(article) {
   return article?.category === 'breaking' && article?.notifyPush === true && Boolean(article?.id);
 }
 
+function buildManualPushPayload(article, topic, { title, body } = {}) {
+  const safeTitle = String(title || '').trim();
+  const safeBody = String(body || '').trim();
+  return {
+    topic,
+    notification: { title: safeTitle, body: safeBody },
+    data: {
+      type: 'news',
+      articleId: String(article?.id || ''),
+      newsId: String(article?.id || ''),
+      url: String(article?.url || ''),
+      source: String(article?.attribution || article?.sourceName || ''),
+      title: safeTitle,
+      body: safeBody,
+    },
+    android: {
+      priority: 'high',
+      notification: {
+        channelId: 'burmese_stream_player_alerts',
+      },
+    },
+  };
+}
+
+async function sendManualPush({ article, config, messaging, title, message, log } = {}) {
+  const topic = String(config?.fcmTopic || 'news').trim() || 'news';
+  if (topic === 'football_all' || topic === 'highlights') {
+    return { ok: false, skipped: true, reason: 'refusing_non_news_topic' };
+  }
+
+  const safeTitle = String(title || '').trim();
+  const safeBody = String(message || '').trim();
+  if (!safeTitle) {
+    return { ok: false, skipped: true, reason: 'missing_title' };
+  }
+  if (!article?.id) {
+    return { ok: false, skipped: true, reason: 'missing_news_id' };
+  }
+
+  const client = messaging || initNewsMessaging(config).messaging;
+  if (!client) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'missing_firebase_credentials',
+      error: initNewsMessaging(config).error,
+    };
+  }
+
+  try {
+    const payload = buildManualPushPayload(article, topic, { title: safeTitle, body: safeBody });
+    const messageId = await client.send(payload);
+    return {
+      ok: true,
+      skipped: false,
+      topic,
+      messageId,
+      payload,
+    };
+  } catch (err) {
+    log?.error?.('Manual news push send failed', {
+      articleId: article.id,
+      error: err.message,
+    });
+    return {
+      ok: false,
+      skipped: false,
+      reason: 'push_send_failed',
+      error: err.message,
+    };
+  }
+}
+
 async function sendBreakingPush({ article, config, messaging, log } = {}) {
   if (!config.pushEnabled) {
     return { ok: false, skipped: true, reason: 'push_disabled' };
@@ -174,6 +247,8 @@ module.exports = {
   notificationTitle,
   notificationBody,
   buildPushPayload,
+  buildManualPushPayload,
   isPushEligible,
   sendBreakingPush,
+  sendManualPush,
 };

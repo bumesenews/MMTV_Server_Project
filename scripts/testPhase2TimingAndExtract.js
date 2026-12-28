@@ -84,14 +84,15 @@ assert(
     MATCH_URL_SEARCH_SLOTS.some((s) => s.id === 't30')
 );
 assert(
-  'Extract slots include −30/−20/−10/−5 and post-kickoff',
-  STREAM_SEARCH_SLOTS.some((s) => s.id === 't30') &&
+  'Extract slots include −45/−30/−20/−10/−5 and post-kickoff',
+  STREAM_SEARCH_SLOTS.some((s) => s.id === 't45') &&
+    STREAM_SEARCH_SLOTS.some((s) => s.id === 't30') &&
     STREAM_SEARCH_SLOTS.some((s) => s.id === 't20') &&
     STREAM_SEARCH_SLOTS.some((s) => s.id === 't10') &&
     STREAM_SEARCH_SLOTS.some((s) => s.id === 't5') &&
     STREAM_SEARCH_SLOTS.some((s) => s.postKickoff)
 );
-assert('STREAM_EXTRACT_LEAD_MIN is 30', STREAM_EXTRACT_LEAD_MIN === 30);
+assert('STREAM_EXTRACT_LEAD_MIN is 45', STREAM_EXTRACT_LEAD_MIN === 45);
 
 console.log('\n=== Phase 2: discovery slot resolution ===');
 {
@@ -108,12 +109,13 @@ console.log('\n=== Phase 2: discovery slot resolution ===');
 console.log('\n=== Phase 2: extract slot resolution ===');
 {
   const k = kickSecFromNow(0);
+  assert('Extract at −45', resolveStreamSearchSlot(k, k - 45 * 60)?.id === 't45');
   assert('Extract at −30', resolveStreamSearchSlot(k, k - 30 * 60)?.id === 't30');
   assert('Extract at −20', resolveStreamSearchSlot(k, k - 20 * 60)?.id === 't20');
   assert('Extract at −15', resolveStreamSearchSlot(k, k - 15 * 60)?.id === 't20');
   assert('Extract at −10', resolveStreamSearchSlot(k, k - 10 * 60)?.id === 't10');
   assert('Extract at −5', resolveStreamSearchSlot(k, k - 5 * 60)?.id === 't5');
-  assert('No extract at −31', resolveStreamSearchSlot(k, k - 31 * 60) == null);
+  assert('No extract at −46', resolveStreamSearchSlot(k, k - 46 * 60) == null);
   assert('No extract at −60', resolveStreamSearchSlot(k, k - 60 * 60) == null);
   // After kickoff + (stop+1): nowSec is AFTER kickoff
   assert(
@@ -122,10 +124,10 @@ console.log('\n=== Phase 2: extract slot resolution ===');
   );
 }
 
-console.log('\n=== Phase 2: Admin URL −60/−45/−31 save, no extract ===');
+console.log('\n=== Phase 2: Admin URL −60/−46 save, no extract ===');
 {
   const engine = engineStub();
-  for (const mins of [60, 45, 31]) {
+  for (const mins of [60, 46]) {
     let m = fixtureAt(mins);
     m = applyAdminMatchUrl(m, 'cakhia', 'https://cakhia.example/match/1');
     const st = m.matchUrlSearch.sources.cakhia;
@@ -152,10 +154,10 @@ console.log('\n=== Phase 2: Admin URL −60/−45/−31 save, no extract ===');
   }
 }
 
-console.log('\n=== Phase 2: Admin URL −30/−15 extract eligible ===');
+console.log('\n=== Phase 2: Admin URL −45/−30/−15 extract eligible ===');
 {
   const engine = engineStub();
-  for (const mins of [30, 15]) {
+  for (const mins of [45, 30, 15]) {
     let m = fixtureAt(mins);
     m = applyAdminMatchUrl(m, 'cakhia', 'https://cakhia.example/match/2');
     assert(

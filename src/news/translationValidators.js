@@ -43,27 +43,28 @@ function sourceSummary(article) {
   return String(article?.originalSummary || article?.summary || '').trim();
 }
 
-function unknownTitleNames(title) {
-  const known = [...PLAYER_ALIASES, ...TEAM_ALIASES, ...COMPETITION_ALIASES];
-  const covered = new Set();
-  for (const entry of known) {
-    if (!textHasAlias(title, entry)) continue;
-    for (const alias of entry.english) {
-      for (const part of alias.split(/\s+/)) covered.add(part.toLowerCase());
-    }
-  }
-  const names = String(title || '').match(/\b[A-Z][a-zA-Z'-]{3,}\b/g) || [];
-  return names.filter((name) => {
-    if (ENTITY_STOPWORDS.has(name.toLowerCase())) return false;
-    if (covered.has(name.toLowerCase())) return false;
-    return !known.some((entry) => textHasAlias(name, entry));
-  });
+function sourceBody(article) {
+  return String(article?.sourceBody || '').trim();
+}
+
+function sourceCorpus(article) {
+  return `${sourceTitle(article)}\n${sourceSummary(article)}\n${sourceBody(article)}`;
+}
+
+function latinProperNames(text) {
+  return String(text || '').match(/\b[A-Z][a-zA-Z'-]{3,}\b/g) || [];
+}
+
+function sourceHasLatinName(source, name) {
+  const escaped = String(name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!escaped) return false;
+  return new RegExp(`\\b${escaped}\\b`, 'i').test(String(source || ''));
 }
 
 function validateEntities(article, myanmarText) {
   const review = [];
   const title = sourceTitle(article);
-  const source = `${title}\n${sourceSummary(article)}`;
+  const source = sourceCorpus(article);
   const myanmar = String(myanmarText || '');
 
   const sourcePlayers = findMentioned(title, PLAYER_ALIASES);
@@ -96,11 +97,15 @@ function validateEntities(article, myanmarText) {
     review.push('team_name_substituted');
   }
 
-  for (const name of unknownTitleNames(title)) {
-    if (!new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(myanmar)) {
-      review.push('unverified_entity_identity');
-      break;
-    }
+  // Myanmar translations may transliterate names. Only flag Latin names that
+  // the translation introduced and that are absent from the source article.
+  for (const name of latinProperNames(myanmar)) {
+    if (ENTITY_STOPWORDS.has(name.toLowerCase())) continue;
+    if (sourceHasLatinName(source, name)) continue;
+    const known = [...PLAYER_ALIASES, ...TEAM_ALIASES, ...COMPETITION_ALIASES];
+    if (known.some((entry) => textHasAlias(name, entry) && textHasAlias(source, entry))) continue;
+    review.push('unverified_entity_identity');
+    break;
   }
 
   return [...new Set(review)];
@@ -200,6 +205,17 @@ function validateHeadlineMeaning(article, myanmarTitle, myanmarSummary) {
     review.push('changed_positive_meaning');
   }
 
+  const sourceAll = sourceCorpus(article);
+  if (
+    /\b(steps? down|stepped down|out[- ]of[- ]contract|will depart|depart(s|ed|ure)?)\b/i.test(sourceAll) &&
+    /(အလုပ်ထုတ်|အလုပ်ဖြုတ်|ဖြုတ်ချ)/.test(myanmar)
+  ) {
+    review.push('changed_departure_meaning');
+  }
+  if (/\bboo(s|ed|ing)?\b/i.test(sourceAll) && /ဂုဏ်ပြု/.test(myanmar)) {
+    review.push('changed_crowd_reaction');
+  }
+
   const destinations = [];
   for (const match of source.matchAll(TRANSFER_SOURCE)) {
     destinations.push(match[1]);
@@ -228,7 +244,7 @@ function latinWords(text) {
   return String(text || '').match(/\b[A-Za-z][A-Za-z'-]*\b/g) || [];
 }
 
-function allowedEnglishToken(token) {
+function allowedEnglishToken(token, sourceText = '') {
   const value = String(token || '');
   if (value.length <= 3) return true;
   if (/^(FIFA|UEFA|VAR|AFC|CAF|CONMEBOL|ESPN|BBC)$/i.test(value)) return true;
@@ -236,10 +252,11 @@ function allowedEnglishToken(token) {
   if (known.some((entry) => entry.english.some((alias) => alias.toLowerCase().split(/\s+/).includes(value.toLowerCase())))) {
     return true;
   }
-  return ENTITY_STOPWORDS.has(value.toLowerCase());
+  if (ENTITY_STOPWORDS.has(value.toLowerCase())) return true;
+  return sourceHasLatinName(sourceText, value);
 }
 
-function hasEnglishFiller(text) {
+function hasEnglishFiller(text, sourceText = '') {
   const chunks = String(text || '')
     .split(/[။.!?\n]+/)
     .map((part) => part.trim())
@@ -248,7 +265,7 @@ function hasEnglishFiller(text) {
   for (const chunk of chunks) {
     const myanmarChars = (chunk.match(/[\u1000-\u109F]/g) || []).length;
     const words = latinWords(chunk);
-    const unexpected = words.filter((word) => !allowedEnglishToken(word));
+    const unexpected = words.filter((word) => !allowedEnglishToken(word, sourceText));
     if (myanmarChars === 0 && unexpected.length >= 4) return true;
     if (myanmarChars > 0 && unexpected.length >= 5) return true;
     if (/\b(this is|developing story|more details|will follow|stay tuned|click here)\b/i.test(chunk)) return true;

@@ -262,8 +262,8 @@ console.log('\n=== Source skip / retry policy ===');
     match: { streams: [{ source: 'socolive', url: 'https://cdn.example/live.m3u8', active: true, validation: { ok: true } }] },
   });
   assert(
-    'AVAILABLE without own stream → extract again',
-    availableMissing.skip === false,
+    'playable stream on the match stops the other website',
+    availableMissing.skip === true && availableMissing.reason === 'already_available',
     availableMissing.reason
   );
 
@@ -312,14 +312,16 @@ console.log('\n=== Source skip / retry policy ===');
     slot: { id: 't30', postKickoff: false },
   });
   assert(
-    'Extract allowed −30m when Match URL is saved',
+    'Extract allowed −45m when Match URL is saved',
     preKickoff.skip === false && preKickoff.matchUrl
   );
 
   {
     const engine = engineWith([mockSource('cakhia', async () => [])]);
-    const at30 = fixture({ id: 'pre30', offsetMin: 28, sources: ['cakhia'] });
-    assert('Engine extracts at −30m window', engine.shouldExtractStreams(at30) === true);
+    const at45 = fixture({ id: 'pre45', offsetMin: 44, sources: ['cakhia'] });
+    assert('Engine extracts at −45m window', engine.shouldExtractStreams(at45) === true);
+    const beforeLead = fixture({ id: 'pre46', offsetMin: 46, sources: ['cakhia'] });
+    assert('Engine does not extract before −45m', engine.shouldExtractStreams(beforeLead) === false);
     const morning = fixture({ id: 'pre3h', offsetMin: 180, sources: ['cakhia'] });
     assert('Engine does not extract 3h before kickoff', engine.shouldExtractStreams(morning) === false);
   }
@@ -911,6 +913,49 @@ async function runAsyncTests() {
     const engine = engineWith([cakhia]);
     await engine.collectForFixtures([match], { force: true });
     assert('Already AVAILABLE source is skipped', true);
+  }
+
+  {
+    const calls = [];
+    const playable = (source) => [
+      {
+        source,
+        url: `https://cdn.example/${source}.m3u8`,
+        active: true,
+        headers: {
+          Referer: 'https://example.com/',
+          Origin: 'https://example.com',
+          'User-Agent': 'Mozilla/5.0',
+        },
+      },
+    ];
+    const cakhia = mockSource('cakhia', async () => {
+      calls.push('cakhia');
+      return playable('cakhia');
+    });
+    const socolive = mockSource('socolive', async () => {
+      calls.push('socolive');
+      return playable('socolive');
+    });
+    cakhia.config.priority = 200;
+    socolive.config.priority = 100;
+    const engine = engineWith([cakhia, socolive]);
+    const match = fixture({ id: 'one-stream', offsetMin: 0, sources: ['cakhia', 'socolive'] });
+    const out = await engine.collectForFixtures([match], { force: true });
+    assert(
+      'first playable stream is saved',
+      (out[0].streams || []).some((stream) => stream.url === 'https://cdn.example/cakhia.m3u8'),
+      JSON.stringify(out[0].streams)
+    );
+    assert(
+      'second website is not searched after one playable stream',
+      calls.includes('cakhia') && !calls.includes('socolive') && (out[0].streams || []).length === 1,
+      JSON.stringify({ calls, streams: out[0].streams })
+    );
+    assert(
+      'saved playable stream stops later extract cycles',
+      engine.shouldExtractStreams(out[0], { force: true }) === false
+    );
   }
 
   {

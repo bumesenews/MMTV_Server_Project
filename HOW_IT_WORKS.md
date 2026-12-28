@@ -59,7 +59,9 @@ Match URL discovery (Today / schedule page per streaming source)
         │
         ▼
 Stream extract (saved Match URL only)
-   · −30 / −15 / −5, then kickoff / +5 / +10  →  STOP at +15
+   · −45 / −30 / −20 / −10 / −5, then every 5 minutes after kickoff  →  STOP at +30
+   · a Match URL entered in the admin panel is opened directly, and the stream URL is taken from that page
+   · the first playable stream is saved, then search stops for that match on every website
    · Axios first → Puppeteer only if Axios has no *validated* stream
    · Chrome header capture is skipped when the validated stream already has the source publish headers (Referer, User-Agent, Origin; Cookie only when that source requires it)
    · A header-capture timeout closes Chrome immediately so the 1GB host does not keep the browser open
@@ -129,7 +131,7 @@ All crons use timezone **`Asia/Yangon`**. Module: `src/services/scheduler.js`.
 | Highlights | `HIGHLIGHT_CRON` | `0 5,8 * * *` | `highlight1.json` + `highlight2.json` (both hours run; 08:00 picks up 02:30 kickoffs) |
 | Highlight playback | `HIGHLIGHT_PLAYBACK_CRON` | `0 6,12,16 * * *` | 06:00/16:00 verify and recover failed URLs; 12:00 also discovers new highlights |
 | Results | `RESULTS_CRON` | `0 6,10 * * *` | `results.json` |
-| News | `NEWS_CRON` | `40 6,9,12,15 * * *` | news feed inside this process |
+| News | `NEWS_CRON` | `40 6,12,18 * * *` | news feed inside this process; morning 06:40, midday 12:40, evening 18:40; two articles per run |
 | Domain check | `DOMAIN_CHECK_CRON` | `0 * * * *` | Telegram; auto-updates `sources.json` after a confirmed same-site move |
 
 Each pipeline tick also calls `expireStaleMatches()` (remove matches past kickoff+3h) before scrape.
@@ -194,10 +196,10 @@ Flags `running`, `highlightRunning`, `resultsRunning`, and `newsRunning` can sti
 |----------|---------|---------|
 | `MATCH_URL_PRE_KICKOFF_MINUTES` | `60,45,30` | Today-page Match URL slots |
 | `MATCH_URL_EARLY_DISCOVERY` | `false` | Optional early slot before −60 |
-| `STREAM_EXTRACT_PRE_KICKOFF_MINUTES` | `30,15,5` | Pre-kickoff m3u8 extract slots |
+| `STREAM_EXTRACT_PRE_KICKOFF_MINUTES` | `45,30,20,10,5` | Pre-kickoff m3u8 extract slots |
 | `STREAM_SEARCH_INTERVAL_MINUTES` | `5` | Post-kickoff spacing + live Match URL cooldown |
-| `STREAM_MAX_ATTEMPTS` | `3` | Post-kickoff extract attempts (0 / +5 / +10) |
-| `STREAM_POST_KICKOFF_MAX_MINUTES` | `15` | Hard stop extract; cancel pending jobs |
+| `STREAM_MAX_ATTEMPTS` | `6` | Post-kickoff extract attempts (0 through +25, every 5 minutes) |
+| `STREAM_POST_KICKOFF_MAX_MINUTES` | `30` | Hard stop extract; cancel pending jobs |
 | `SCRAPER_CONCURRENCY` | `2` | Max simultaneous extract jobs |
 | `PUPPETEER_CONCURRENCY` | `1` | Match URL browser queue |
 | `PUPPETEER_MAX_PAGES` | `2` | Max Chromium pages |
@@ -232,7 +234,7 @@ Match URL and stream URL discovery uses only these two websites:
 
 `src/sources/matchStreamSites.js` drops any other `type: "streaming"` entry on config load, admin save, and domain rewrite. Admin **Sources** and **Remote Config** show Cakhia and Socolive for match/stream discovery. Remote Config also edits the Highlight 2 website (`https://socolivezq.tv/`) and the Results page (`https://socolivezcq.tv/kqbd/`). Those two feeds keep their own hosts. A Cakhia or Socolive stream-domain change does not rewrite them.
 
-Admin MainLive and SecondLive can also save a Match URL from another website. Those pages are stored as `other:<host>`. Automatic Today-page search stays on Cakhia and Socolive. Stream extract for an other-website page tries Axios first, then Chrome if Axios finds no stream.
+Admin MainLive and SecondLive can also save a Match URL from another website. Those pages are stored as `other:<host>`. Automatic Today-page search stays on Cakhia and Socolive. MainLive does not search for Match URLs. It extracts a stream from each Match URL saved in the admin panel. Stream extract for an other-website page tries Axios first, then Chrome if Axios finds no stream.
 
 Each streaming source has `playbackHeaders` (User-Agent + Referer, Origin/Cookie if required). Those headers are used for **validation and Flutter playback**, not for HTML list-page scraping.
 
@@ -263,7 +265,7 @@ ConfigLoader.load(true)
        · enqueue extract jobs only when:
            saved Match URL exists
            current slot is −30/−15/−5 / kickoff / +5 / +10
-           source is not already AVAILABLE or permanently FAILED
+           the match has no playable stream yet, and the source is not permanently FAILED
            search has not stopped (+15)
        · JobQueue at SCRAPER_CONCURRENCY=2
        · Axios first → Puppeteer fallback → header-aware HLS validate
@@ -324,18 +326,18 @@ States: `MATCH_URL_PENDING` | `MATCH_URL_SEARCHING` | `MATCH_URL_FOUND` | `MATCH
 
 | When (vs kickoff) | Slot | Attempt |
 |-------------------|------|---------|
-| −30 / −15 / −5 | pre-kickoff | if Match URL already saved |
+| −45 / −30 / −20 / −10 / −5 | pre-kickoff | if Match URL already saved |
 | Kickoff | `t0` | 1 |
-| +5 min | `tP5` | 2 |
-| +10 min | `tP10` | 3 |
-| +15 min | — | **STOP** — cancel pending extract jobs |
+| +5 … +25 min | `tP5` … `tP25` | 2 … 6 |
+| +30 min | — | **STOP** — cancel pending extract jobs |
 
 | Rule | Detail |
 |------|--------|
-| Skip `AVAILABLE` | Validated stream already saved for that source |
+| Stop after one stream | The first playable stream is saved and every remaining source is skipped |
 | Retry failures | Miss stays `SEARCHING` until attempts exhausted |
-| Permanent `FAILED` | Only after **3** post-kickoff misses (`STREAM_MAX_ATTEMPTS`) |
-| Stop | `STREAM_POST_KICKOFF_MAX_MINUTES` (15). Keep already-found valid streams. |
+| Permanent `FAILED` | Only after **6** post-kickoff misses (`STREAM_MAX_ATTEMPTS`) |
+| Stop | `STREAM_POST_KICKOFF_MAX_MINUTES` (30). Keep already-found valid streams. |
+| Admin Match URL | Open that saved page and extract the stream from it. Cakhia, Socolive, and other-website pages all use this path |
 | No Match URL | Skip extract; do **not** count as FAILED |
 
 Keep **`status`** (match clock) and **`streamStatus`** (search/playback) separate.
@@ -346,7 +348,7 @@ Keep **`status`** (match clock) and **`streamStatus`** (search/playback) separat
 - Process **Match 1 → Match 2 → …**
 - For each match, consider **all** enabled sources
 - Extract jobs run through `JobQueue` (concurrency 2)
-- If one source succeeds, **continue** remaining sources (do not stop early)
+- If one source finds a playable stream, **stop** the remaining sources for that match
 
 ---
 
@@ -447,6 +449,7 @@ Immediate save on first validated stream still goes through sync + refuse rules.
 | Feeds | Publish highlight1/2, results |
 | Pipeline | Manual run matches / highlights / results |
 | Notifications | FCM templates / send / history |
+| News | Manual articles, translations, and manual news push for published items. Automatic Breaking News push stays separate. |
 | Logs / users | Action log; user create for super_admin |
 
 ---

@@ -55,7 +55,7 @@ function phase12Config(dir, extra = {}) {
   return loadNewsConfig({
     NEWS_DATA_DIR: dir,
     NEWS_HTTP_TIMEOUT_MS: '15000',
-    NEWS_MAX_ARTICLES_PER_RUN: '3',
+    NEWS_MAX_ARTICLES_PER_RUN: '2',
     NEWS_AI_REWRITE_ENABLED: 'false',
     NEWS_TELEGRAM_ENABLED: 'false',
     NEWS_GITHUB_ENABLED: 'false',

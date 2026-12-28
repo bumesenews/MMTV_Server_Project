@@ -1,7 +1,8 @@
 const { minutesUntilKickoff, nowUtcUnixSeconds } = require('../../utils/time');
+const { isPlayableSavedStream } = require('../../utils/streamExtractPolicy');
 
 /** First MainLive m3u8 search opens this many minutes before kickoff. */
-const MAINLIVE_EXTRACT_LEAD_MIN = 30;
+const MAINLIVE_EXTRACT_LEAD_MIN = 45;
 /** Last search is this many minutes after kickoff. Then stop if nothing was found. */
 const MAINLIVE_EXTRACT_FOLLOW_MIN = 30;
 /** Repeat a miss every this many minutes inside that window. */
@@ -79,15 +80,8 @@ function resolveMainLiveExtractSource(sources, matchUrl, preferredName) {
   return null;
 }
 
-function hasAutomaticStream(match) {
-  return (match?.streams || []).some((s) => {
-    const src = String(s.source || '').toLowerCase();
-    return src && src !== 'manual';
-  });
-}
-
 /**
- * Page Match URLs: search from kickoff−30 through kickoff+30, every 15 minutes.
+ * Page Match URLs: search from kickoff−45 through kickoff+30, every 15 minutes.
  * Stop when that hour ends if no playable stream was stored. A pasted .m3u8 is stored immediately.
  */
 function matchUrlEntries(match) {
@@ -123,6 +117,19 @@ function matchUrlEntries(match) {
   return rows;
 }
 
+/** A playable stream already saved from this admin Match URL. */
+function pageHasPlayableStream(match, pageUrl) {
+  const page = String(pageUrl || '').trim();
+  if (!page) return false;
+  const entries = matchUrlEntries(match);
+  return (match?.streams || []).some((stream) => {
+    if (!isPlayableSavedStream(stream)) return false;
+    const savedPage = String(stream.pageUrl || stream.matchPageUrl || '').trim();
+    if (savedPage) return savedPage === page;
+    return entries.length <= 1;
+  });
+}
+
 function urlExtractPlan(match, entry, { force = false, nowSec = nowUtcUnixSeconds() } = {}) {
   if (!match) return { due: false, reason: 'no_match' };
   const url = String(entry?.url || '').trim();
@@ -134,18 +141,15 @@ function urlExtractPlan(match, entry, { force = false, nowSec = nowUtcUnixSecond
       ? { due: false, reason: 'already_m3u8' }
       : { due: true, reason: 'already_m3u8' };
   }
+  if (pageHasPlayableStream(match, url)) return { due: false, reason: 'found' };
   const listed = Array.isArray(match.matchUrls) ? match.matchUrls.length : 0;
   const single = listed <= 1;
-  if (single && hasAutomaticStream(match) && !force) return { due: false, reason: 'found' };
-  if (!single && String(entry.status || '') === 'AVAILABLE' && !force) {
-    return { due: false, reason: 'found' };
-  }
 
   const mins = minutesUntilKickoff(match.kickoff, nowSec);
   if (mins == null || mins > MAINLIVE_EXTRACT_LEAD_MIN) {
     return { due: false, reason: 'before_lead' };
   }
-  // Search only from 30 minutes before kickoff until 30 minutes after.
+  // Search only from 45 minutes before kickoff until 30 minutes after.
   // mins === -30 is still inside the window; anything later stops.
   if (mins < -MAINLIVE_EXTRACT_FOLLOW_MIN) {
     return { due: false, reason: 'ended' };
@@ -188,6 +192,7 @@ module.exports = {
   resolveSourceFromUrl,
   resolveMainLiveExtractSource,
   matchUrlEntries,
+  pageHasPlayableStream,
   urlExtractPlan,
   mainLiveExtractPlan,
   needsMainLiveExtract,
