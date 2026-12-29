@@ -1,6 +1,6 @@
 const { formatHighlightsDelivery } = require('../../services/deliveryFormats');
 
-const FEED_KEYS = new Set(['highlight1', 'highlight2', 'results']);
+const FEED_KEYS = new Set(['highlight1', 'highlight2', 'news', 'results']);
 
 const FEED_META = {
   highlight1: {
@@ -13,6 +13,11 @@ const FEED_META = {
     githubFile: 'highlight2.json',
     defaultSource: 'https://socolivepp.tv/',
   },
+  news: {
+    label: 'Football News',
+    githubFile: 'news.json',
+    defaultSource: null,
+  },
   results: {
     label: 'Football Results',
     githubFile: 'results.json',
@@ -24,7 +29,7 @@ function assertFeedKey(key) {
   const normalized = String(key || '').trim().toLowerCase();
   if (!FEED_KEYS.has(normalized)) {
     throw new Error(
-      `Unknown feed "${key}". Allowed: highlight1, highlight2, results`
+      `Unknown feed "${key}". Allowed: highlight1, highlight2, news, results`
     );
   }
   return normalized;
@@ -67,6 +72,23 @@ function normalizeFeed(feedKey, raw) {
       generatedAt: raw.generatedAt || now,
       count: results.length,
       results,
+    };
+  }
+
+  if (key === 'news') {
+    const articles = Array.isArray(raw) ? raw : raw.articles;
+    if (!Array.isArray(articles)) {
+      throw new Error('Expected { articles: [...] } or an articles array');
+    }
+    return {
+      feed: 'news',
+      generatedAt: raw.generatedAt || now,
+      timezone: raw.timezone || 'Asia/Yangon',
+      sourceUsed: raw.sourceUsed || null,
+      attributionRequired: raw.attributionRequired !== false,
+      retentionDays: raw.retentionDays || 3,
+      count: articles.length,
+      articles,
     };
   }
 
@@ -116,6 +138,16 @@ function feedSummary(feedKey, data) {
     return {
       feedKey: key,
       label: FEED_META.results.label,
+      count,
+      scraped_at: data.generatedAt || null,
+      empty: count === 0,
+    };
+  }
+  if (key === 'news') {
+    const count = Number(data.count) || (data.articles || []).length;
+    return {
+      feedKey: key,
+      label: FEED_META.news.label,
       count,
       scraped_at: data.generatedAt || null,
       empty: count === 0,

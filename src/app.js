@@ -76,6 +76,7 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
         highlight1: '/flutter/highlight1.json',
         highlight2: '/flutter/highlight2.json',
         results: '/flutter/results.json',
+        news: '/flutter/news.json',
         appVersion: '/flutter/app-version.json',
       },
       endpoints: [
@@ -86,6 +87,7 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
         'GET /flutter/highlight1.json',
         'GET /flutter/highlight2.json',
         'GET /flutter/results.json',
+        'GET /flutter/news.json',
         'GET /flutter/app-version.json',
         'POST /api/pipeline/run',
         'POST /api/admin/auth/login',
@@ -132,6 +134,21 @@ function createApp({ pipeline, cache, admin, env = process.env }) {
   app.get('/flutter/results.json', (req, res) => {
     if (!publicJson && !requireApiKey(req, res)) return;
     return sendDelivery(res, 'results');
+  });
+
+  app.get('/flutter/news.json', (req, res) => {
+    if (!publicJson && !requireApiKey(req, res)) return;
+    try {
+      const { loadNewsConfig } = require('./news/config');
+      const { readJsonResult } = require('./news/duplicateStore');
+      const feed = readJsonResult(loadNewsConfig().newsPath);
+      if (feed.status !== 'ok' || feed.data == null) {
+        return res.status(404).json({ ok: false, error: 'No data' });
+      }
+      return res.json(feed.data);
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err.message });
+    }
   });
 
   app.get('/flutter/highlights.json', (req, res) => {

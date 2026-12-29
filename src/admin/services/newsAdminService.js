@@ -2,8 +2,9 @@
 
 const { loadNewsConfig } = require('../../news/config');
 const { ArticleStore } = require('../../news/articleStore');
-const { publishLocalNews } = require('../../news/newsPublisher');
-const { readJsonResult } = require('../../news/duplicateStore');
+const { publishLocalNews, publishGithubNews } = require('../../news/newsPublisher');
+const { readJsonResult, writeJsonAtomic } = require('../../news/duplicateStore');
+const { normalizeFeed, feedSummary } = require('./feedAdminService');
 const { NotificationHistoryStore } = require('../../news/notificationHistory');
 const {
   notificationTitle,
@@ -386,6 +387,50 @@ class NewsAdminService {
         articleId: result.payload.data.articleId,
         newsId: result.payload.data.newsId,
       },
+    };
+  }
+
+  readDeliveryFeed() {
+    const config = this.config();
+    const feedResult = readJsonResult(config.newsPath);
+    if (feedResult.status === 'corrupt') {
+      throw new Error(`news.json is corrupt: ${feedResult.error}`);
+    }
+    const data = feedResult.status === 'ok' ? feedResult.data : null;
+    return {
+      feedKey: 'news',
+      data,
+      summary: {
+        ...feedSummary('news', data),
+        origin: 'local',
+        githubPath: config.githubPath || 'news.json',
+        refreshedFromGithub: false,
+      },
+    };
+  }
+
+  async publishDeliveryFeed(rawPayload) {
+    const config = this.config();
+    const delivery = normalizeFeed('news', rawPayload);
+    writeJsonAtomic(config.newsPath, delivery);
+    const githubResult = await publishGithubNews({
+      feed: delivery,
+      config,
+    });
+    const github = {
+      uploaded: Boolean(githubResult?.ok && !githubResult?.skipped),
+      reason: githubResult?.reason || (githubResult?.ok ? 'published' : 'github_error'),
+      error: githubResult?.error || null,
+      skipped: Boolean(githubResult?.skipped),
+    };
+    return {
+      ok: true,
+      feedKey: 'news',
+      label: 'Football News',
+      delivery,
+      summary: feedSummary('news', delivery),
+      github,
+      warning: github.uploaded ? null : github.error || github.reason,
     };
   }
 

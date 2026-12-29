@@ -1655,11 +1655,13 @@ function createAdminRouter(ctx) {
     }
   });
 
-  // ---------- Delivery feeds (highlight1, highlight2, results) ----------
+  // ---------- Delivery feeds (highlight1, highlight2, news, results) ----------
   router.get('/feeds', auth, async (_req, res) => {
     try {
       const feeds = await Promise.all(
-        ['highlight1', 'highlight2', 'results'].map((key) => ctx.publish.readFeed(key))
+        ['highlight1', 'highlight2', 'news', 'results'].map((key) =>
+          key === 'news' ? ctx.news.readDeliveryFeed() : ctx.publish.readFeed(key)
+        )
       );
       res.json({ ok: true, feeds });
     } catch (err) {
@@ -1669,7 +1671,11 @@ function createAdminRouter(ctx) {
 
   router.get('/feeds/:feedKey', auth, async (req, res) => {
     try {
-      const feed = await ctx.publish.readFeed(req.params.feedKey);
+      const feedKey = String(req.params.feedKey || '').trim().toLowerCase();
+      const feed =
+        feedKey === 'news'
+          ? ctx.news.readDeliveryFeed()
+          : await ctx.publish.readFeed(req.params.feedKey);
       res.json({ ok: true, ...feed });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
@@ -1679,9 +1685,12 @@ function createAdminRouter(ctx) {
   router.put('/feeds/:feedKey', auth, editor, async (req, res) => {
     try {
       const feedKey = assertFeedKey(req.params.feedKey);
-      const published = await ctx.publish.publishFeed(feedKey, req.body, {
-        actor: req.admin.username,
-      });
+      const published =
+        feedKey === 'news'
+          ? await ctx.news.publishDeliveryFeed(req.body)
+          : await ctx.publish.publishFeed(feedKey, req.body, {
+              actor: req.admin.username,
+            });
       ctx.logService.add({
         category: 'admin',
         action: 'feed_publish',
@@ -1738,6 +1747,37 @@ function createAdminRouter(ctx) {
         return res.status(409).json({
           ok: false,
           error: 'Another job is running. Try again shortly.',
+          reason: result.reason,
+        });
+      }
+      res.json({ ok: Boolean(result.ok), ...result });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.post('/pipeline/news', auth, editor, async (req, res) => {
+    try {
+      const result = await ctx.pipeline.runNews();
+      ctx.logService.add({
+        category: 'scraper',
+        action: 'news_run',
+        message: `News job ok=${Boolean(result.ok)} reason=${result.reason || 'ok'}`,
+        actor: req.admin.username,
+        meta: {
+          ok: Boolean(result.ok),
+          reason: result.reason || null,
+          queued: Boolean(result.queued),
+        },
+      });
+      if (
+        result.reason === 'already_running' ||
+        result.reason === 'live_busy' ||
+        result.queued
+      ) {
+        return res.status(409).json({
+          ok: false,
+          error: 'A higher-priority job is running. News stayed queued.',
           reason: result.reason,
         });
       }

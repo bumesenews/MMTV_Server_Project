@@ -1722,6 +1722,7 @@
   const FEED_TABS = [
     { key: 'highlight1', label: 'Highlight 1', file: 'highlight1.json', scraper: '/pipeline/highlights' },
     { key: 'highlight2', label: 'Highlight 2', file: 'highlight2.json', scraper: '/pipeline/highlights' },
+    { key: 'news', label: 'News', file: 'news.json', scraper: '/pipeline/news' },
     { key: 'results', label: 'Results', file: 'results.json', scraper: '/pipeline/results' },
   ];
 
@@ -1801,7 +1802,9 @@
         <p class="muted" style="margin-top:8px">
           ${active === 'results'
             ? 'Paste the full results object with a <code>results</code> array.'
-            : 'Paste the full highlight object with a <code>highlights</code> array, or just the highlights array.'}
+            : active === 'news'
+              ? 'Paste the full news object with an <code>articles</code> array, or just the articles array.'
+              : 'Paste the full highlight object with a <code>highlights</code> array, or just the highlights array.'}
         </p>
       </div>`;
 
